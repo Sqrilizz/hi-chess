@@ -45,8 +45,32 @@ const takebackResponse = await page.evaluate(() =>
 assert.equal(takebackResponse.moves.length, 0);
 
 await page.getByRole('button', { name: 'Играть', exact: true }).click();
-await page.getByRole('dialog', { name: 'Новая игра' }).waitFor();
-await page.getByRole('button', { name: 'Закрыть настройки' }).click();
+const setup = page.getByRole('dialog', { name: 'Новая игра' });
+await setup.waitFor();
+await setup.getByRole('button', { name: 'AI vs AI', exact: true }).click();
+await setup.getByLabel('Уровень белых').selectOption('1');
+await setup.getByLabel('Уровень чёрных').selectOption('1');
+await setup.getByLabel('Скорость между ходами').selectOption('0');
+await setup.getByRole('button', { name: 'Играть', exact: true }).click();
+await page.waitForFunction(() =>
+  fetch('/api/state', { cache: 'no-store' })
+    .then((response) => response.json())
+    .then((state) => state.mode === 'watch' && state.moves.length >= 2 && !state.thinking),
+  null,
+  { timeout: 60_000 },
+);
+await page.getByRole('button', { name: 'Пауза', exact: true }).click();
+const watchState = await page.evaluate(() => fetch('/api/state').then((response) => response.json()));
+assert.equal(watchState.mode, 'watch');
+assert.equal(watchState.paused, true);
+await page.getByRole('button', { name: 'Ход', exact: true }).click();
+await page.waitForFunction(
+  (moveCount) => fetch('/api/state', { cache: 'no-store' })
+    .then((response) => response.json())
+    .then((state) => state.moves.length > moveCount && !state.thinking),
+  watchState.moves.length,
+  { timeout: 60_000 },
+);
 
 await page.setViewportSize({ width: 390, height: 844 });
 const dimensions = await page.evaluate(() => ({

@@ -13,9 +13,16 @@ export interface PublicState {
   initial_fen: string;
   fen: string;
   moves: string[];
-  player: Color;
+  player: Color | 'watch';
+  mode: 'human' | 'watch';
   level: number;
   model: string;
+  white_level: number;
+  black_level: number;
+  white_model: string;
+  black_model: string;
+  paused: boolean;
+  watch_delay_ms: number;
   white_ms: number;
   black_ms: number;
   increment_ms: number;

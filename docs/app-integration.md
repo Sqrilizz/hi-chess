@@ -1,6 +1,6 @@
 # HI application integration
 
-HI is a local UCI process. The desktop application should own the board, clocks and UI; HI owns move generation, search, model inference, review and personality text.
+HI ships both a UCI engine and a local app server. The included React frontend owns presentation; the Rust app server owns board state, clocks, engine processes, review and personality text.
 
 ## Binary and model layout
 
@@ -8,6 +8,7 @@ HI is a local UCI process. The desktop application should own the board, clocks 
 hi
 models/hi-v3-mixed.bpk
 assets/hi-logo.jpg
+assets/hi-avatar.jpg
 assets/openings.fen
 assets/review-example.json
 ```
@@ -44,6 +45,43 @@ Supported levels:
 | 5 | Full policy-guided search over 64 candidates |
 
 These are profiles, not guaranteed Elo ratings.
+
+## Built-in app API
+
+Start the local server with `hi app`. The frontend uses same-origin JSON endpoints:
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `GET` | `/api/models` | Available model files |
+| `GET` | `/api/state` | Current board, clocks and mode |
+| `POST` | `/api/new` | Start a human or AI-vs-AI game |
+| `POST` | `/api/move` | Submit a human UCI move |
+| `POST` | `/api/takeback` | Undo the last turn |
+| `POST` | `/api/resign` | Resign a human game |
+| `POST` | `/api/pause` | Pause or resume AI-vs-AI |
+| `POST` | `/api/step` | Play one engine move while paused |
+| `POST` | `/api/speed` | Change the AI-vs-AI delay |
+| `POST` | `/api/review` | Review the current move list |
+| `GET` | `/api/say` | Get an original personality line |
+
+An AI-vs-AI game uses `player: "watch"` and separate side profiles:
+
+```json
+{
+  "level": 3,
+  "model": "models/hi-v3-mixed.bpk",
+  "player": "watch",
+  "base_ms": 300000,
+  "increment_ms": 0,
+  "white_level": 2,
+  "black_level": 5,
+  "white_model": "models/hi-v3.bpk",
+  "black_model": "models/hi-v3-mixed.bpk",
+  "watch_delay_ms": 350
+}
+```
+
+In watch mode the server automatically alternates engines. Pausing stops the clock and prevents the next automatic move; `step` forces exactly one move and remains paused.
 
 ## Game review
 
@@ -118,7 +156,8 @@ The current logo can be reused for the first prototype. Animation and voice are 
 
 ## Process lifecycle
 
-- Spawn one HI process per board or match.
+- For the built-in app, run one `hi app` server and use its JSON API.
+- For direct UCI integration, spawn one HI process per board or match.
 - Send `ucinewgame` before a new game.
 - Send `stop` only when interrupting an active search.
 - Send `quit` when closing the application.

@@ -44,6 +44,11 @@ pub struct NewGameRequest {
     pub player: String,
     pub base_ms: u64,
     pub increment_ms: u64,
+    pub white_level: Option<u8>,
+    pub black_level: Option<u8>,
+    pub white_model: Option<String>,
+    pub black_model: Option<String>,
+    pub watch_delay_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -56,6 +61,11 @@ pub struct ReviewRequest {
     pub depth: u16,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct SpeedRequest {
+    pub delay_ms: u64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct PublicState {
     pub game_id: u64,
@@ -63,8 +73,15 @@ pub struct PublicState {
     pub fen: String,
     pub moves: Vec<String>,
     pub player: String,
+    pub mode: String,
     pub level: u8,
     pub model: String,
+    pub white_level: u8,
+    pub black_level: u8,
+    pub white_model: String,
+    pub black_model: String,
+    pub paused: bool,
+    pub watch_delay_ms: u64,
     pub white_ms: u64,
     pub black_ms: u64,
     pub increment_ms: u64,
@@ -84,9 +101,17 @@ struct GameState {
     hashes: Vec<u64>,
     moves: Vec<ChessMove>,
     halfmove_clock: u16,
-    player: Color,
+    player: Option<Color>,
     level: u8,
     model: String,
+    white_level: u8,
+    black_level: u8,
+    white_model: String,
+    black_model: String,
+    paused: bool,
+    watch_delay_ms: u64,
+    watch_scheduled: bool,
+    watch_token: u64,
     white_ms: u64,
     black_ms: u64,
     increment_ms: u64,
@@ -107,18 +132,30 @@ impl GameState {
             return Err("base time must be positive".to_string());
         }
         let player = match request.player.as_str() {
-            "white" => Color::White,
-            "black" => Color::Black,
-            "random" => {
-                if rand::random() {
-                    Color::White
-                } else {
-                    Color::Black
-                }
-            }
-            _ => return Err("player must be white, black or random".to_string()),
+            "white" => Some(Color::White),
+            "black" => Some(Color::Black),
+            "random" => Some(if rand::random() {
+                Color::White
+            } else {
+                Color::Black
+            }),
+            "watch" => None,
+            _ => return Err("player must be white, black, random or watch".to_string()),
         };
+        let white_level = request.white_level.unwrap_or(request.level).clamp(1, 5);
+        let black_level = request.black_level.unwrap_or(request.level).clamp(1, 5);
+        if !(1..=5).contains(&white_level) || !(1..=5).contains(&black_level) {
+            return Err("levels must be between 1 and 5".to_string());
+        }
+        let white_model = request.white_model.unwrap_or_else(|| request.model.clone());
+        let black_model = request.black_model.unwrap_or_else(|| request.model.clone());
+        let watch_delay_ms = request.watch_delay_ms.unwrap_or(350).min(5_000);
         let board = Board::from_str(START_FEN).map_err(|error| error.to_string())?;
+        let message = if player.is_none() {
+            "HI против HI. Начинаем.".to_string()
+        } else {
+            line(Moment::GameStart, game_id as usize).to_string()
+        };
         Ok(Self {
             game_id,
             initial_fen: START_FEN.to_string(),
@@ -129,6 +166,14 @@ impl GameState {
             player,
             level: request.level,
             model: request.model,
+            white_level,
+            black_level,
+            white_model,
+            black_model,
+            paused: false,
+            watch_delay_ms,
+            watch_scheduled: false,
+            watch_token: 0,
             white_ms: request.base_ms,
             black_ms: request.base_ms,
             increment_ms: request.increment_ms,
@@ -136,7 +181,7 @@ impl GameState {
             thinking: false,
             result: None,
             result_reason: None,
-            message: line(Moment::GameStart, game_id as usize).to_string(),
+            message,
             avatar_moment: "game-start".to_string(),
         })
     }
@@ -145,6 +190,7 @@ impl GameState {
         let now = Instant::now();
         if let Some(previous) = self.last_tick
             && self.result.is_none()
+            && !(self.player.is_none() && self.paused)
         {
             let elapsed = now.duration_since(previous).as_millis() as u64;
             if self.board.side_to_move() == Color::White {
@@ -223,8 +269,10 @@ impl GameState {
             self.result_reason = Some(reason);
             self.thinking = false;
             self.last_tick = None;
-            let player_won = (self.player == Color::White && self.result.as_deref() == Some("1-0"))
-                || (self.player == Color::Black && self.result.as_deref() == Some("0-1"));
+            let player_won = self.player.is_some_and(|player| {
+                (player == Color::White && self.result.as_deref() == Some("1-0"))
+                    || (player == Color::Black && self.result.as_deref() == Some("0-1"))
+            });
             let moment = if self.result.as_deref() == Some("1/2-1/2") {
                 Moment::Draw
             } else if player_won {
@@ -254,9 +302,20 @@ impl GameState {
                 .iter()
                 .map(|chess_move| chess_move.to_string())
                 .collect(),
-            player: color_name(self.player).to_string(),
+            player: self.player.map(color_name).unwrap_or("watch").to_string(),
+            mode: if self.player.is_some() {
+                "human".to_string()
+            } else {
+                "watch".to_string()
+            },
             level: self.level,
             model: self.model.clone(),
+            white_level: self.white_level,
+            black_level: self.black_level,
+            white_model: self.white_model.clone(),
+            black_model: self.black_model.clone(),
+            paused: self.paused,
+            watch_delay_ms: self.watch_delay_ms,
             white_ms: self.white_ms,
             black_ms: self.black_ms,
             increment_ms: self.increment_ms,
@@ -270,10 +329,34 @@ impl GameState {
     }
 }
 
+#[derive(Default)]
+struct EngineSlots {
+    white: Option<UciEngine>,
+    black: Option<UciEngine>,
+}
+
+impl EngineSlots {
+    fn close_all(&mut self) {
+        if let Some(mut engine) = self.white.take() {
+            engine.close();
+        }
+        if let Some(mut engine) = self.black.take() {
+            engine.close();
+        }
+    }
+
+    fn for_color(&mut self, color: Color) -> &mut Option<UciEngine> {
+        match color {
+            Color::White => &mut self.white,
+            Color::Black => &mut self.black,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppStore {
     state: Arc<Mutex<GameState>>,
-    engine: Arc<Mutex<Option<UciEngine>>>,
+    engines: Arc<Mutex<EngineSlots>>,
     models: Arc<Vec<ModelInfo>>,
 }
 
@@ -286,12 +369,17 @@ impl AppStore {
                 player: "white".to_string(),
                 base_ms: 300_000,
                 increment_ms: 50,
+                white_level: None,
+                black_level: None,
+                white_model: None,
+                black_model: None,
+                watch_delay_ms: None,
             },
             0,
         )?;
         Ok(Self {
             state: Arc::new(Mutex::new(state)),
-            engine: Arc::new(Mutex::new(None)),
+            engines: Arc::new(Mutex::new(EngineSlots::default())),
             models: Arc::new(list_models()?),
         })
     }
@@ -309,6 +397,9 @@ pub async fn run(port: u16, open_browser: bool) -> Result<(), String> {
         .route("/api/move", post(make_move))
         .route("/api/takeback", post(takeback))
         .route("/api/resign", post(resign))
+        .route("/api/pause", post(pause))
+        .route("/api/step", post(step))
+        .route("/api/speed", post(speed))
         .route("/api/review", post(review))
         .route("/api/say", get(say))
         .with_state(store);
@@ -369,41 +460,52 @@ async fn new_game(
     State(store): State<AppStore>,
     Json(request): Json<NewGameRequest>,
 ) -> Result<Json<PublicState>, (StatusCode, String)> {
-    let model = request.model.clone();
-    if !model_exists(&model) {
-        return Err((StatusCode::BAD_REQUEST, "model file not found".to_string()));
-    }
-    let mut engine_guard = store.engine.lock().map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "engine lock failed".to_string(),
-        )
-    })?;
-    if let Some(mut engine) = engine_guard.take() {
-        engine.close();
+    let preview =
+        GameState::new(request.clone(), 0).map_err(|error| (StatusCode::BAD_REQUEST, error))?;
+    for model in [&preview.model, &preview.white_model, &preview.black_model] {
+        if !model_exists(model) {
+            return Err((StatusCode::BAD_REQUEST, "model file not found".to_string()));
+        }
     }
     let executable = std::env::current_exe()
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    let mut engine = UciEngine::spawn(executable, &[], "HI")
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let opponent_elo = [800, 1_100, 1_400, 1_700, 2_100][(request.level.clamp(1, 5) - 1) as usize];
-    engine
-        .handshake(&[
-            ("UseModel".to_string(), "true".to_string()),
-            ("ModelPath".to_string(), model),
-            ("Level".to_string(), request.level.to_string()),
-            ("OpponentElo".to_string(), opponent_elo.to_string()),
-        ])
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    *engine_guard = Some(engine);
-    drop(engine_guard);
+    let mut slots = EngineSlots::default();
+    if let Some(player) = preview.player {
+        let color = !player;
+        let (level, model) = if color == Color::White {
+            (preview.white_level, &preview.white_model)
+        } else {
+            (preview.black_level, &preview.black_model)
+        };
+        let engine = spawn_configured_engine(&executable, level, model)?;
+        *slots.for_color(color) = Some(engine);
+    } else {
+        let white =
+            spawn_configured_engine(&executable, preview.white_level, &preview.white_model)?;
+        let black =
+            spawn_configured_engine(&executable, preview.black_level, &preview.black_model)?;
+        slots.white = Some(white);
+        slots.black = Some(black);
+    }
+    {
+        let mut engine_guard = store.engines.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "engine lock failed".to_string(),
+            )
+        })?;
+        engine_guard.close_all();
+        *engine_guard = slots;
+    }
 
     let mut state = lock_state(&store);
     let game_id = state.game_id.wrapping_add(1);
     let game =
         GameState::new(request, game_id).map_err(|error| (StatusCode::BAD_REQUEST, error))?;
     *state = game;
-    let should_start = state.board.side_to_move() != state.player;
+    let should_start = state
+        .player
+        .is_none_or(|player| state.board.side_to_move() != player);
     let snapshot = state.public();
     drop(state);
     if should_start {
@@ -429,7 +531,10 @@ async fn make_move(
         if state.result.is_some() {
             return Err((StatusCode::CONFLICT, "game is over".to_string()));
         }
-        if state.board.side_to_move() != state.player {
+        let Some(player) = state.player else {
+            return Err((StatusCode::CONFLICT, "watch mode is active".to_string()));
+        };
+        if state.board.side_to_move() != player {
             return Err((StatusCode::CONFLICT, "not your turn".to_string()));
         }
         state
@@ -464,7 +569,10 @@ async fn takeback(
     }
     let remove_count = if state.moves.is_empty() {
         0
-    } else if state.board.side_to_move() == state.player {
+    } else if state
+        .player
+        .is_some_and(|player| state.board.side_to_move() == player)
+    {
         2.min(state.moves.len())
     } else {
         1
@@ -491,10 +599,18 @@ async fn takeback(
     state.result = None;
     state.result_reason = None;
     state.thinking = false;
+    state.watch_scheduled = false;
+    state.watch_token = state.watch_token.wrapping_add(1);
     state.last_tick = Some(Instant::now());
     state.message = "Ход отменён. Продолжаем.".to_string();
     state.avatar_moment = "good".to_string();
-    Ok(Json(state.public()))
+    let should_start = state.player.is_none() && !state.paused && state.result.is_none();
+    let snapshot = state.public();
+    drop(state);
+    if should_start {
+        start_engine_move(store);
+    }
+    Ok(Json(snapshot))
 }
 
 async fn resign(State(store): State<AppStore>) -> Result<Json<PublicState>, (StatusCode, String)> {
@@ -502,7 +618,13 @@ async fn resign(State(store): State<AppStore>) -> Result<Json<PublicState>, (Sta
     if state.result.is_some() {
         return Err((StatusCode::CONFLICT, "game is over".to_string()));
     }
-    state.result = Some(if state.player == Color::White {
+    let Some(player) = state.player else {
+        return Err((
+            StatusCode::CONFLICT,
+            "cannot resign in watch mode".to_string(),
+        ));
+    };
+    state.result = Some(if player == Color::White {
         "0-1".to_string()
     } else {
         "1-0".to_string()
@@ -512,6 +634,75 @@ async fn resign(State(store): State<AppStore>) -> Result<Json<PublicState>, (Sta
     state.last_tick = None;
     state.message = line(Moment::Defeat, state.moves.len() / 2).to_string();
     state.avatar_moment = "defeat".to_string();
+    Ok(Json(state.public()))
+}
+
+async fn pause(State(store): State<AppStore>) -> Result<Json<PublicState>, (StatusCode, String)> {
+    let mut state = lock_state(&store);
+    if state.player.is_some() {
+        return Err((
+            StatusCode::CONFLICT,
+            "pause is only available in watch mode".to_string(),
+        ));
+    }
+    state.paused = !state.paused;
+    state.watch_scheduled = false;
+    state.watch_token = state.watch_token.wrapping_add(1);
+    state.message = if state.paused {
+        "Пауза. Можно разобрать позицию.".to_string()
+    } else {
+        "Продолжаем.".to_string()
+    };
+    let game_id = state.game_id;
+    let token = state.watch_token;
+    let should_start = !state.paused && !state.thinking && state.result.is_none();
+    let snapshot = state.public();
+    drop(state);
+    if should_start {
+        schedule_watch_move(store, game_id, 0, token);
+    }
+    Ok(Json(snapshot))
+}
+
+async fn step(State(store): State<AppStore>) -> Result<Json<PublicState>, (StatusCode, String)> {
+    let snapshot = {
+        let mut state = lock_state(&store);
+        if state.player.is_some() {
+            return Err((
+                StatusCode::CONFLICT,
+                "step is only available in watch mode".to_string(),
+            ));
+        }
+        if state.thinking {
+            return Err((StatusCode::CONFLICT, "HI is thinking".to_string()));
+        }
+        if state.result.is_some() {
+            return Err((StatusCode::CONFLICT, "game is over".to_string()));
+        }
+        state.paused = true;
+        state.watch_scheduled = false;
+        state.watch_token = state.watch_token.wrapping_add(1);
+        state.thinking = true;
+        state.message = line(Moment::Thinking, state.moves.len() / 2).to_string();
+        state.avatar_moment = "thinking".to_string();
+        state.public()
+    };
+    start_engine_move(store);
+    Ok(Json(snapshot))
+}
+
+async fn speed(
+    State(store): State<AppStore>,
+    Json(request): Json<SpeedRequest>,
+) -> Result<Json<PublicState>, (StatusCode, String)> {
+    let mut state = lock_state(&store);
+    if state.player.is_some() {
+        return Err((
+            StatusCode::CONFLICT,
+            "speed is only available in watch mode".to_string(),
+        ));
+    }
+    state.watch_delay_ms = request.delay_ms.min(5_000);
     Ok(Json(state.public()))
 }
 
@@ -529,7 +720,7 @@ async fn review(
                 .map(|chess_move| chess_move.to_string())
                 .collect::<Vec<_>>()
                 .join(" "),
-            state.player,
+            state.player.unwrap_or(Color::White),
         )
     };
     if moves.is_empty() {
@@ -568,14 +759,43 @@ async fn say(
     Ok(Json(serde_json::json!({ "line": text })))
 }
 
+fn spawn_configured_engine(
+    executable: &std::path::Path,
+    level: u8,
+    model: &str,
+) -> Result<UciEngine, (StatusCode, String)> {
+    let mut engine = UciEngine::spawn(executable, &[], "HI")
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let opponent_elo = [800, 1_100, 1_400, 1_700, 2_100][(level.clamp(1, 5) - 1) as usize];
+    engine
+        .handshake(&[
+            ("UseModel".to_string(), "true".to_string()),
+            ("ModelPath".to_string(), model.to_string()),
+            ("Level".to_string(), level.to_string()),
+            ("OpponentElo".to_string(), opponent_elo.to_string()),
+        ])
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(engine)
+}
+
 fn start_engine_move(store: AppStore) {
     let engine_store = store.clone();
     tokio::spawn(async move {
         let snapshot = {
             let mut state = lock_state(&store);
+            if state.result.is_some() {
+                return;
+            }
+            state.thinking = true;
+            state.watch_scheduled = false;
             state.tick();
+            if state.result.is_some() {
+                state.thinking = false;
+                return;
+            }
             (
                 state.game_id,
+                state.board.side_to_move(),
                 state.initial_fen.clone(),
                 state
                     .moves
@@ -588,7 +808,7 @@ fn start_engine_move(store: AppStore) {
                 state.increment_ms,
             )
         };
-        let (game_id, initial_fen, moves, white_ms, black_ms, increment_ms) = snapshot;
+        let (game_id, color, initial_fen, moves, white_ms, black_ms, increment_ms) = snapshot;
         let position = if moves.is_empty() {
             if initial_fen == START_FEN {
                 "startpos".to_string()
@@ -602,10 +822,11 @@ fn start_engine_move(store: AppStore) {
         };
         let result = tokio::task::spawn_blocking(move || {
             let mut engine_guard = engine_store
-                .engine
+                .engines
                 .lock()
                 .map_err(|_| "engine lock failed".to_string())?;
             let engine = engine_guard
+                .for_color(color)
                 .as_mut()
                 .ok_or_else(|| "engine is not running".to_string())?;
             engine.go(
@@ -622,39 +843,83 @@ fn start_engine_move(store: AppStore) {
         if state.game_id != game_id {
             return;
         }
-        match result {
+        let next_watch = match result {
             Ok(Ok(Some(chess_move))) => {
                 if state.result.is_some() {
                     return;
                 }
                 state.tick();
-                if state.result.is_none() && state.board.legal(chess_move) {
-                    let _ = state.apply_move(chess_move);
+                if state.result.is_some() {
                     state.thinking = false;
-                    if state.result.is_none() {
-                        state.message = line(Moment::Good, state.moves.len() / 2).to_string();
-                        state.avatar_moment = "good".to_string();
+                    return;
+                }
+                if state.board.legal(chess_move) {
+                    if let Err(error) = state.apply_move(chess_move) {
+                        state.thinking = false;
+                        state.message = error;
+                        state.avatar_moment = "defeat".to_string();
+                        None
+                    } else {
+                        state.thinking = false;
+                        if state.result.is_none() {
+                            state.message = line(Moment::Good, state.moves.len() / 2).to_string();
+                            state.avatar_moment = "good".to_string();
+                            if state.player.is_none() && !state.paused && !state.watch_scheduled {
+                                state.watch_scheduled = true;
+                                state.watch_token = state.watch_token.wrapping_add(1);
+                                Some((game_id, state.watch_delay_ms, state.watch_token))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
                     }
                 } else {
                     state.thinking = false;
                     state.message = "HI не смог сделать ход. Начни новую партию.".to_string();
                     state.avatar_moment = "defeat".to_string();
+                    None
                 }
             }
             Ok(Ok(None)) => {
                 state.thinking = false;
                 state.message = "HI не нашёл ход.".to_string();
+                None
             }
             Ok(Err(error)) => {
                 state.thinking = false;
                 state.message = error;
                 state.avatar_moment = "defeat".to_string();
+                None
             }
             Err(error) => {
                 state.thinking = false;
                 state.message = error.to_string();
                 state.avatar_moment = "defeat".to_string();
+                None
             }
+        };
+        drop(state);
+        if let Some((game_id, delay, token)) = next_watch {
+            schedule_watch_move(store, game_id, delay, token);
+        }
+    });
+}
+
+fn schedule_watch_move(store: AppStore, game_id: u64, delay: u64, token: u64) {
+    tokio::spawn(async move {
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+        let mut state = lock_state(&store);
+        if state.game_id != game_id || state.watch_token != token {
+            return;
+        }
+        state.watch_scheduled = false;
+        if state.player.is_none() && !state.paused && !state.thinking && state.result.is_none() {
+            drop(state);
+            start_engine_move(store);
         }
     });
 }
@@ -719,20 +984,26 @@ fn open_url(url: &str) {
 #[cfg(test)]
 mod tests {
     use super::{GameState, NewGameRequest};
+    use std::time::{Duration, Instant};
+
+    fn request(player: &str) -> NewGameRequest {
+        NewGameRequest {
+            level: 3,
+            model: "models/hi-v3-mixed.bpk".to_string(),
+            player: player.to_string(),
+            base_ms: 300_000,
+            increment_ms: 50,
+            white_level: None,
+            black_level: None,
+            white_model: None,
+            black_model: None,
+            watch_delay_ms: None,
+        }
+    }
 
     #[test]
     fn detects_checkmate_and_stops_the_clock() {
-        let mut game = GameState::new(
-            NewGameRequest {
-                level: 3,
-                model: "models/hi-v3-mixed.bpk".to_string(),
-                player: "white".to_string(),
-                base_ms: 300_000,
-                increment_ms: 50,
-            },
-            1,
-        )
-        .unwrap();
+        let mut game = GameState::new(request("white"), 1).unwrap();
         for uci in ["f2f3", "e7e5", "g2g4", "d8h4"] {
             game.apply_move(uci.parse().unwrap()).unwrap();
         }
@@ -743,21 +1014,40 @@ mod tests {
 
     #[test]
     fn applies_a_legal_move_and_updates_history() {
-        let mut game = GameState::new(
-            NewGameRequest {
-                level: 3,
-                model: "models/hi-v3-mixed.bpk".to_string(),
-                player: "white".to_string(),
-                base_ms: 300_000,
-                increment_ms: 50,
-            },
-            1,
-        )
-        .unwrap();
+        let mut game = GameState::new(request("white"), 1).unwrap();
         let chess_move = "e2e4".parse().unwrap();
         game.apply_move(chess_move).unwrap();
         assert_eq!(game.moves.len(), 1);
         assert!(game.board.to_string().contains("4P3"));
         assert_eq!(game.white_ms, 300_050);
+    }
+
+    #[test]
+    fn pausing_watch_mode_stops_the_clock() {
+        let mut game = GameState::new(request("watch"), 1).unwrap();
+        game.paused = true;
+        game.last_tick = Some(Instant::now() - Duration::from_secs(1));
+        let white_ms = game.white_ms;
+        let black_ms = game.black_ms;
+        game.tick();
+        assert_eq!(game.white_ms, white_ms);
+        assert_eq!(game.black_ms, black_ms);
+    }
+
+    #[test]
+    fn watch_mode_keeps_separate_engine_profiles() {
+        let mut request = request("watch");
+        request.white_level = Some(2);
+        request.black_level = Some(5);
+        request.white_model = Some("models/hi-v3.bpk".to_string());
+        request.black_model = Some("models/hi-v2.bpk".to_string());
+        request.watch_delay_ms = Some(750);
+        let game = GameState::new(request, 1).unwrap();
+        assert!(game.player.is_none());
+        assert_eq!(game.white_level, 2);
+        assert_eq!(game.black_level, 5);
+        assert_eq!(game.white_model, "models/hi-v3.bpk");
+        assert_eq!(game.black_model, "models/hi-v2.bpk");
+        assert_eq!(game.watch_delay_ms, 750);
     }
 }

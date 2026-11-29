@@ -459,6 +459,59 @@ select:focus-visible {
   border-top: 1px solid var(--border);
 }
 
+.watch-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.watch-controls label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.watch-controls select {
+  width: 112px;
+  min-height: 32px;
+  font-size: 12px;
+}
+
+.duel-settings {
+  display: grid;
+  gap: 9px;
+  margin-bottom: 15px;
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--surface-2);
+}
+
+.duel-row {
+  display: grid;
+  grid-template-columns: 54px 1fr 1.25fr;
+  align-items: center;
+  gap: 7px;
+}
+
+.duel-row strong {
+  font-size: 12px;
+}
+
+.duel-row select {
+  min-height: 36px;
+  font-size: 12px;
+}
+
+.duel-settings .field {
+  margin: 3px 0 0;
+}
+
 .coach-card {
   display: flex;
   align-items: center;
@@ -650,7 +703,7 @@ select {
 
 .segmented {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   padding: 3px;
   border: 1px solid var(--border);
   border-radius: 3px;

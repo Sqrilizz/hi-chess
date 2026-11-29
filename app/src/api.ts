@@ -25,6 +25,11 @@ export const newGame = (options: {
   player: string;
   base_ms: number;
   increment_ms: number;
+  white_level?: number;
+  black_level?: number;
+  white_model?: string;
+  black_model?: string;
+  watch_delay_ms?: number;
 }) =>
   request<PublicState>('/api/new', {
     method: 'POST',
@@ -45,6 +50,22 @@ export const takeback = () =>
 export const resign = () =>
   request<PublicState>('/api/resign', {
     method: 'POST',
+  });
+
+export const pause = () =>
+  request<PublicState>('/api/pause', {
+    method: 'POST',
+  });
+
+export const step = () =>
+  request<PublicState>('/api/step', {
+    method: 'POST',
+  });
+
+export const speed = (delay_ms: number) =>
+  request<PublicState>('/api/speed', {
+    method: 'POST',
+    body: JSON.stringify({ delay_ms }),
   });
 
 export const reviewGame = (depth: number) =>

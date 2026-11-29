@@ -11,8 +11,10 @@ import {
   LoaderCircle,
   MessageCircle,
   Moon,
+  Pause,
   Play,
   RotateCcw,
+  SkipForward,
   Sun,
   Volume2,
   VolumeX,
@@ -22,10 +24,13 @@ import {
   getModels,
   getState,
   newGame,
+  pause,
   resign,
   reviewGame,
   say,
   sendMove,
+  speed,
+  step,
   takeback,
 } from './api';
 import type {
@@ -100,7 +105,12 @@ export default function App() {
   const [state, setState] = useState<PublicState | null>(null);
   const [level, setLevel] = useState(3);
   const [model, setModel] = useState('models/hi-v3-mixed.bpk');
-  const [player, setPlayer] = useState<'white' | 'black' | 'random'>('white');
+  const [player, setPlayer] = useState<'white' | 'black' | 'random' | 'watch'>('white');
+  const [whiteLevel, setWhiteLevel] = useState(3);
+  const [blackLevel, setBlackLevel] = useState(5);
+  const [whiteModel, setWhiteModel] = useState('models/hi-v3-mixed.bpk');
+  const [blackModel, setBlackModel] = useState('models/hi-v3-mixed.bpk');
+  const [watchDelay, setWatchDelay] = useState(350);
   const [timeControl, setTimeControl] = useState(1);
   const [orientation, setOrientation] = useState<Color>('white');
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
@@ -139,7 +149,11 @@ export default function App() {
         if (!active) return;
         setModels(available);
         const selected = available.find((item) => item.default) ?? available[0];
-        if (selected) setModel(selected.path);
+        if (selected) {
+          setModel(selected.path);
+          setWhiteModel(selected.path);
+          setBlackModel(selected.path);
+        }
         const initial = await newGame({
           level: 3,
           model: selected?.path ?? 'models/hi-v3-mixed.bpk',
@@ -176,7 +190,7 @@ export default function App() {
     const count = state.moves.length;
     if (count > previousMoveCount.current && sound) playTone();
     previousMoveCount.current = count;
-    if (state.game_id > 0 && orientation !== state.player && count === 0) {
+    if (state.game_id > 0 && state.mode === 'human' && state.player !== 'watch' && orientation !== state.player && count === 0) {
       setOrientation(state.player);
     }
   }, [state?.moves.length, state?.game_id, sound]);
@@ -222,9 +236,14 @@ export default function App() {
         player,
         base_ms: selectedTime.base,
         increment_ms: selectedTime.increment,
+        white_level: whiteLevel,
+        black_level: blackLevel,
+        white_model: whiteModel,
+        black_model: blackModel,
+        watch_delay_ms: watchDelay,
       });
       setState(next);
-      setOrientation(next.player);
+      setOrientation(next.player === 'watch' ? 'white' : next.player);
       previousMoveCount.current = 0;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -234,7 +253,7 @@ export default function App() {
   }
 
   function movePiece(from: string, to: string) {
-    if (!state || state.thinking || state.result) return false;
+    if (!state || state.mode === 'watch' || state.thinking || state.result) return false;
     try {
       const candidate = buildGame(state.initial_fen, state.moves);
       const move = candidate.move({ from, to, promotion: 'q' });
@@ -312,8 +331,8 @@ export default function App() {
   }
 
   function handleSquareClick(square: string | null) {
-    if (!square || !state || state.thinking || state.result) return;
-    if (game.turn() !== (state.player === 'white' ? 'w' : 'b')) return;
+    if (!square || !state || state.mode === 'watch' || state.thinking || state.result) return;
+    if (state.player === 'watch' || game.turn() !== (state.player === 'white' ? 'w' : 'b')) return;
     if (selectedSquare) {
       const target = legalTargets.find((move) => move.to === square);
       if (target) {
@@ -327,6 +346,25 @@ export default function App() {
     }
     const piece = game.get(square as Square);
     setSelectedSquare(piece?.color === game.turn() ? square : null);
+  }
+
+  const topColor: Color = !state
+    ? 'black'
+    : state.mode === 'watch'
+      ? orientation === 'white' ? 'black' : 'white'
+      : state.player === 'white' ? 'black' : 'white';
+  const bottomColor: Color = topColor === 'white' ? 'black' : 'white';
+
+  function playerMeta(color: Color) {
+    if (!state) return { name: 'HI', subtitle: '', clock: 0, avatar: true };
+    const human = state.mode === 'human' && state.player === color;
+    const level = color === 'white' ? state.white_level : state.black_level;
+    return {
+      name: human ? 'Ты' : `HI · ${level}`,
+      subtitle: human ? 'Игрок' : `Уровень ${level}`,
+      clock: color === 'white' ? state.white_ms : state.black_ms,
+      avatar: !human,
+    };
   }
 
   return (
@@ -357,11 +395,8 @@ export default function App() {
           {state && (
             <>
               <PlayerBar
-                name={state.player === 'white' ? 'HI' : 'Ты'}
-                subtitle={state.player === 'white' ? `Уровень ${state.level}` : 'Игрок'}
-                clock={state.player === 'white' ? state.black_ms : state.white_ms}
-                active={state.turn === state.player && !state.result}
-                avatar={state.player === 'white'}
+                {...playerMeta(topColor)}
+                active={state.turn === topColor && !state.result && !(state.mode === 'watch' && state.paused)}
               />
               <div className="board-wrap" data-selected={selectedSquare ?? ''} data-legal={legalTargets.length}>
                 <div className="eval-bar" aria-label="Оценка материала">
@@ -372,7 +407,7 @@ export default function App() {
                   options={{
                     position: game.fen(),
                     boardOrientation: orientation,
-                    allowDragging: !state.thinking && !state.result && game.turn() === (state.player === 'white' ? 'w' : 'b'),
+                    allowDragging: state.mode === 'human' && state.player !== 'watch' && !state.thinking && !state.result && game.turn() === (state.player === 'white' ? 'w' : 'b'),
                     canDragPiece: ({ square }) => typeof square === 'string' && game.moves({ square: square as Square, verbose: true }).length > 0,
                     onPieceDrop: ({ sourceSquare, targetSquare }) =>
                       sourceSquare && targetSquare ? movePiece(sourceSquare, targetSquare) : false,
@@ -388,11 +423,8 @@ export default function App() {
                 />
               </div>
               <PlayerBar
-                name={state.player === 'white' ? 'Ты' : 'HI'}
-                subtitle={state.player === 'white' ? 'Игрок' : `Уровень ${state.level}`}
-                clock={state.player === 'white' ? state.white_ms : state.black_ms}
-                active={state.turn !== state.player && !state.result}
-                avatar={state.player !== 'white'}
+                {...playerMeta(bottomColor)}
+                active={state.turn === bottomColor && !state.result && !(state.mode === 'watch' && state.paused)}
               />
             </>
           )}
@@ -401,14 +433,29 @@ export default function App() {
             <span className={`status-dot ${state?.thinking ? 'thinking' : ''}`} />
             {state?.result
               ? `Партия завершена: ${state.result} · ${state.result_reason}`
-              : state?.thinking
-                ? 'HI думает…'
-                : 'Твой ход'}
+              : state?.mode === 'watch'
+                ? state.paused
+                  ? 'Пауза'
+                  : state.thinking
+                    ? 'HI vs HI · ход считает движок'
+                    : `HI vs HI · ход ${state.turn === 'white' ? 'белых' : 'чёрных'}`
+                : state?.thinking
+                  ? 'HI думает…'
+                  : 'Твой ход'}
           </div>
           <div className="board-actions">
             <button onClick={() => setOrientation(orientation === 'white' ? 'black' : 'white')}><ArrowLeftRight size={17} /> Перевернуть</button>
-            <button onClick={() => runAction(takeback)} disabled={!state?.moves.length || state.thinking}><RotateCcw size={17} /> Отменить</button>
-            <button onClick={() => runAction(resign)} disabled={!state || !!state.result}><Flag size={17} /> Сдаться</button>
+            {state?.mode === 'watch' ? (
+              <>
+                <button onClick={() => runAction(pause)} disabled={!!state.result}>{state.paused ? <Play size={17} /> : <Pause size={17} />} {state.paused ? 'Продолжить' : 'Пауза'}</button>
+                <button onClick={() => runAction(step)} disabled={state.thinking || !!state.result}><SkipForward size={17} /> Ход</button>
+              </>
+            ) : (
+              <>
+                <button onClick={() => runAction(takeback)} disabled={!state?.moves.length || state.thinking}><RotateCcw size={17} /> Отменить</button>
+                <button onClick={() => runAction(resign)} disabled={!state || !!state.result}><Flag size={17} /> Сдаться</button>
+              </>
+            )}
           </div>
         </section>
 
@@ -416,7 +463,7 @@ export default function App() {
           <section className="moves-panel">
             <div className="panel-title"><h2>Ходы</h2><span>{state?.moves.length ?? 0}</span></div>
             <div className="move-table">
-              {history.length === 0 && <div className="empty-state">Сделай первый ход.<br />HI уже готов.</div>}
+              {history.length === 0 && <div className="empty-state">{state?.mode === 'watch' ? <>Движки готовы.<br />Партия начнётся автоматически.</> : <>Сделай первый ход.<br />HI уже готов.</>}</div>}
               {Array.from({ length: Math.ceil(history.length / 2) }, (_, row) => (
                 <div className="move-row" key={row}>
                   <span className="move-number">{row + 1}.</span>
@@ -435,6 +482,22 @@ export default function App() {
             </button>
           </div>
 
+          {state?.mode === 'watch' && (
+            <div className="watch-controls">
+              <label>
+                <span>Скорость</span>
+                <select value={state.watch_delay_ms} onChange={(event) => runAction(() => speed(Number(event.target.value)))}>
+                  <option value={0}>Максимум</option>
+                  <option value={200}>Быстро</option>
+                  <option value={350}>Обычно</option>
+                  <option value={750}>Медленно</option>
+                  <option value={1500}>Очень медленно</option>
+                </select>
+              </label>
+              <span>Белые: L{state.white_level} · Чёрные: L{state.black_level}</span>
+            </div>
+          )}
+
           <section className="coach-card">
             <div className={`avatar avatar-${state?.avatar_moment ?? 'game-start'}`}>
               <img src="/hi-avatar.jpg" alt="Аватар HI" />
@@ -448,7 +511,7 @@ export default function App() {
 
           <div className="model-status">
             <Cpu size={15} />
-            <span>{models.find((item) => item.path === state?.model)?.name ?? 'HI v3'}</span>
+            <span>{state?.mode === 'watch' ? `HI L${state.white_level} vs HI L${state.black_level}` : models.find((item) => item.path === state?.model)?.name ?? 'HI v3'}</span>
             <span className="model-local">локально</span>
           </div>
         </aside>
@@ -464,6 +527,16 @@ export default function App() {
           setModel={setModel}
           player={player}
           setPlayer={setPlayer}
+          whiteLevel={whiteLevel}
+          setWhiteLevel={setWhiteLevel}
+          blackLevel={blackLevel}
+          setBlackLevel={setBlackLevel}
+          whiteModel={whiteModel}
+          setWhiteModel={setWhiteModel}
+          blackModel={blackModel}
+          setBlackModel={setBlackModel}
+          watchDelay={watchDelay}
+          setWatchDelay={setWatchDelay}
           timeControl={timeControl}
           setTimeControl={setTimeControl}
           models={models}
@@ -496,6 +569,16 @@ function SetupModal({
   setModel,
   player,
   setPlayer,
+  whiteLevel,
+  setWhiteLevel,
+  blackLevel,
+  setBlackLevel,
+  whiteModel,
+  setWhiteModel,
+  blackModel,
+  setBlackModel,
+  watchDelay,
+  setWatchDelay,
   timeControl,
   setTimeControl,
   models,
@@ -507,8 +590,18 @@ function SetupModal({
   setLevel: (level: number) => void;
   model: string;
   setModel: (model: string) => void;
-  player: 'white' | 'black' | 'random';
-  setPlayer: (player: 'white' | 'black' | 'random') => void;
+  player: 'white' | 'black' | 'random' | 'watch';
+  setPlayer: (player: 'white' | 'black' | 'random' | 'watch') => void;
+  whiteLevel: number;
+  setWhiteLevel: (level: number) => void;
+  blackLevel: number;
+  setBlackLevel: (level: number) => void;
+  whiteModel: string;
+  setWhiteModel: (model: string) => void;
+  blackModel: string;
+  setBlackModel: (model: string) => void;
+  watchDelay: number;
+  setWatchDelay: (delay: number) => void;
   timeControl: number;
   setTimeControl: (timeControl: number) => void;
   models: ModelInfo[];
@@ -523,32 +616,68 @@ function SetupModal({
           <div><span className="eyebrow">Играть с HI</span><h2 id="setup-title">Новая игра</h2></div>
           <button type="button" className="icon-button" onClick={onClose} aria-label="Закрыть настройки"><X size={20} /></button>
         </header>
-        <label className="field">
-          <span>Уровень</span>
-          <select value={level} onChange={(event) => setLevel(Number(event.target.value))}>
-            {levels.map((item) => (
-              <option key={item.value} value={item.value}>{item.value}. {item.name} — {item.note}</option>
-            ))}
-          </select>
-        </label>
-        <label className="field">
-          <span>Модель</span>
-          <select value={model} onChange={(event) => setModel(event.target.value)}>
-            {models.map((item) => (
-              <option key={item.id} value={item.path}>{item.name}</option>
-            ))}
-          </select>
-        </label>
+        {player !== 'watch' && (
+          <>
+            <label className="field">
+              <span>Уровень</span>
+              <select value={level} onChange={(event) => setLevel(Number(event.target.value))}>
+                {levels.map((item) => (
+                  <option key={item.value} value={item.value}>{item.value}. {item.name} — {item.note}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Модель</span>
+              <select value={model} onChange={(event) => setModel(event.target.value)}>
+                {models.map((item) => (
+                  <option key={item.id} value={item.path}>{item.name}</option>
+                ))}
+              </select>
+            </label>
+          </>
+        )}
         <div className="field">
           <span>Твой цвет</span>
           <div className="segmented">
-            {(['white', 'random', 'black'] as const).map((value) => (
+            {(['white', 'random', 'black', 'watch'] as const).map((value) => (
               <button type="button" key={value} className={player === value ? 'active' : ''} onClick={() => setPlayer(value)}>
-                {value === 'white' ? 'Белые' : value === 'black' ? 'Чёрные' : 'Случайно'}
+                {value === 'white' ? 'Белые' : value === 'black' ? 'Чёрные' : value === 'watch' ? 'AI vs AI' : 'Случайно'}
               </button>
             ))}
           </div>
         </div>
+        {player === 'watch' && (
+          <div className="duel-settings">
+            <div className="duel-row">
+              <strong>Белые</strong>
+              <select value={whiteLevel} onChange={(event) => setWhiteLevel(Number(event.target.value))} aria-label="Уровень белых">
+                {levels.map((item) => <option key={item.value} value={item.value}>L{item.value} · {item.name}</option>)}
+              </select>
+              <select value={whiteModel} onChange={(event) => setWhiteModel(event.target.value)} aria-label="Модель белых">
+                {models.map((item) => <option key={item.id} value={item.path}>{item.name}</option>)}
+              </select>
+            </div>
+            <div className="duel-row">
+              <strong>Чёрные</strong>
+              <select value={blackLevel} onChange={(event) => setBlackLevel(Number(event.target.value))} aria-label="Уровень чёрных">
+                {levels.map((item) => <option key={item.value} value={item.value}>L{item.value} · {item.name}</option>)}
+              </select>
+              <select value={blackModel} onChange={(event) => setBlackModel(event.target.value)} aria-label="Модель чёрных">
+                {models.map((item) => <option key={item.id} value={item.path}>{item.name}</option>)}
+              </select>
+            </div>
+            <label className="field">
+              <span>Скорость между ходами</span>
+              <select value={watchDelay} onChange={(event) => setWatchDelay(Number(event.target.value))}>
+                <option value={0}>Максимум</option>
+                <option value={200}>Быстро</option>
+                <option value={350}>Обычно</option>
+                <option value={750}>Медленно</option>
+                <option value={1500}>Очень медленно</option>
+              </select>
+            </label>
+          </div>
+        )}
         <label className="field">
           <span>Время</span>
           <select value={timeControl} onChange={(event) => setTimeControl(Number(event.target.value))}>

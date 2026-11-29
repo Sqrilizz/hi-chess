@@ -56,7 +56,7 @@ A stripped Linux x86-64 binary and the `hi-v3-mixed.bpk` model are also availabl
 ./target/release/hi app
 ```
 
-The app opens at `http://127.0.0.1:4173`. It provides a Lichess-inspired local board, five levels, model selection, clocks, takeback, board flipping, move review, an evaluation graph, the HI avatar and original bot reactions. No account or cloud service is used.
+The app opens at `http://127.0.0.1:4173`. It provides a Lichess-inspired local board, five levels, model selection, clocks, takeback, board flipping, move review, an evaluation graph, the HI avatar and original bot reactions. AI vs AI mode supports separate levels and models for White and Black, automatic play, pause, single-step and speed controls. No account or cloud service is used.
 
 ![HI local app](assets/app-preview.png)
 
