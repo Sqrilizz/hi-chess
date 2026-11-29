@@ -20,14 +20,18 @@ await page.waitForFunction(
   previousGameId,
 );
 
-const moveResponse = await page.evaluate(() =>
-  fetch('/api/move', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ uci: 'e2e4' }),
-  }).then(async (response) => ({ ok: response.ok, state: await response.json() })),
-);
-assert.equal(moveResponse.ok, true);
+await page.waitForFunction(() => {
+  const button = document.querySelector('.play-button');
+  return button && !button.disabled;
+});
+
+await page.locator('[data-square="e2"]').click();
+const destinationHighlight = await page
+  .locator('[data-square="e4"] > div')
+  .first()
+  .evaluate((element) => getComputedStyle(element).backgroundImage);
+assert.notEqual(destinationHighlight, 'none');
+await page.locator('[data-square="e4"]').click();
 await page.waitForTimeout(4000);
 const state = await page.evaluate(() => fetch('/api/state').then((response) => response.json()));
 assert.equal(state.moves[0], 'e2e4');

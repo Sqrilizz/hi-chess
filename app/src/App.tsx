@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Chess, type Square } from 'chess.js';
 import { Chessboard } from 'react-chessboard';
 import {
@@ -104,6 +104,7 @@ export default function App() {
   const [player, setPlayer] = useState<'white' | 'black' | 'random'>('white');
   const [timeControl, setTimeControl] = useState(1);
   const [orientation, setOrientation] = useState<Color>('white');
+  const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>(() =>
     localStorage.getItem('hi-theme') === 'dark' ? 'dark' : 'light',
   );
@@ -211,6 +212,7 @@ export default function App() {
     setLoading(true);
     setError('');
     setReview(null);
+    setSelectedSquare(null);
     try {
       const selectedTime = timeControls[timeControl];
       const next = await newGame({
@@ -236,6 +238,7 @@ export default function App() {
       const candidate = buildGame(state.initial_fen, state.moves);
       const move = candidate.move({ from, to, promotion: 'q' });
       if (!move) return false;
+      setSelectedSquare(null);
       void sendMove(move.lan)
         .then(setState)
         .catch((reason: unknown) =>
@@ -282,12 +285,48 @@ export default function App() {
     }
   }
 
-  const squareStyles = lastMove
-    ? {
-        [lastMove.from]: { backgroundColor: 'rgba(246, 205, 75, 0.48)' },
-        [lastMove.to]: { backgroundColor: 'rgba(246, 205, 75, 0.62)' },
+  const legalTargets = selectedSquare
+    ? game.moves({ square: selectedSquare as Square, verbose: true })
+    : [];
+  const squareStyles: Record<string, CSSProperties> = {};
+  if (lastMove) {
+    squareStyles[lastMove.from] = { backgroundColor: 'rgba(246, 205, 75, 0.48)' };
+    squareStyles[lastMove.to] = { backgroundColor: 'rgba(246, 205, 75, 0.62)' };
+  }
+  if (selectedSquare) {
+    squareStyles[selectedSquare] = { backgroundColor: 'rgba(246, 205, 75, 0.58)' };
+  }
+  for (const target of legalTargets) {
+    const capture = Boolean(game.get(target.to));
+    squareStyles[target.to] = {
+      ...squareStyles[target.to],
+      ...(capture
+        ? { boxShadow: 'inset 0 0 0 5px rgba(20, 30, 20, 0.32)' }
+        : {
+            backgroundImage:
+              'radial-gradient(circle at center, rgba(20, 30, 20, 0.30) 0 21%, transparent 22%)',
+            backgroundRepeat: 'no-repeat',
+          }),
+    };
+  }
+
+  function handleSquareClick(square: string | null) {
+    if (!square || !state || state.thinking || state.result) return;
+    if (game.turn() !== (state.player === 'white' ? 'w' : 'b')) return;
+    if (selectedSquare) {
+      const target = legalTargets.find((move) => move.to === square);
+      if (target) {
+        movePiece(selectedSquare, square);
+        return;
       }
-    : {};
+    }
+    if (selectedSquare === square) {
+      setSelectedSquare(null);
+      return;
+    }
+    const piece = game.get(square as Square);
+    setSelectedSquare(piece?.color === game.turn() ? square : null);
+  }
 
   return (
     <div className="app-shell">
@@ -379,7 +418,7 @@ export default function App() {
                 active={state.turn === state.player && !state.result}
                 avatar={state.player === 'white'}
               />
-              <div className="board-wrap">
+              <div className="board-wrap" data-selected={selectedSquare ?? ''} data-legal={legalTargets.length}>
                 <div className="eval-bar" aria-label="Оценка материала">
                   <div className="eval-white" style={{ height: `${50 + whiteAdvantage * 6}%` }} />
                   <span>{balance === 0 ? '0.0' : formatScore(balance * 100)}</span>
@@ -392,6 +431,8 @@ export default function App() {
                     canDragPiece: ({ square }) => typeof square === 'string' && game.moves({ square: square as Square, verbose: true }).length > 0,
                     onPieceDrop: ({ sourceSquare, targetSquare }) =>
                       sourceSquare && targetSquare ? movePiece(sourceSquare, targetSquare) : false,
+                    onSquareClick: ({ square }) => handleSquareClick(square),
+                    onPieceClick: ({ square }) => handleSquareClick(square),
                     squareStyles,
                     lightSquareStyle: { backgroundColor: '#ebecd0' },
                     darkSquareStyle: { backgroundColor: '#739552' },
@@ -432,7 +473,7 @@ export default function App() {
         <aside className="game-panel">
           <section className="coach-card">
             <div className={`avatar avatar-${state?.avatar_moment ?? 'game-start'}`}>
-              <img src="/hi-avatar.svg" alt="Аватар HI" />
+              <img src="/hi-avatar.jpg" alt="Аватар HI" />
               <span className="avatar-status" />
             </div>
             <div className="coach-copy">
@@ -488,7 +529,7 @@ function PlayerBar({ name, subtitle, clock, active, avatar }: { name: string; su
   return (
     <div className={`player-bar ${active ? 'active' : ''}`}>
       <div className="player-identity">
-        {avatar ? <img src="/hi-avatar.svg" alt="" /> : <div className="human-avatar">Ты</div>}
+        {avatar ? <img src="/hi-avatar.jpg" alt="" /> : <div className="human-avatar">Ты</div>}
         <div><strong>{name}</strong><span>{subtitle}</span></div>
       </div>
       <div className={`clock ${active ? 'running' : ''}`}>{formatClock(clock)}</div>
