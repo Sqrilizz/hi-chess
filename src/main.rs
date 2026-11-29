@@ -1,6 +1,6 @@
 use chess::{Board, ChessMove, Color};
 use hi_chess::{
-    arena, bench, features::top_policy_moves, inference, perft, personality, prepare, review,
+    app, arena, bench, features::top_policy_moves, inference, perft, personality, prepare, review,
     train, uci,
 };
 use std::{env, fmt::Display, path::PathBuf, process, str::FromStr};
@@ -12,6 +12,7 @@ fn main() {
 
     match arguments.as_slice() {
         [] => uci::run(),
+        [command, rest @ ..] if command == "app" => run_app(rest),
         [command, rest @ ..] if command == "perft" => run_perft(rest),
         [command, rest @ ..] if command == "prepare" => run_prepare(rest),
         [command, rest @ ..] if command == "train" => run_train(rest),
@@ -23,6 +24,35 @@ fn main() {
         [command, rest @ ..] if command == "bench" => run_bench(rest),
         [flag] if flag == "--help" || flag == "-h" => print_usage(),
         _ => fail("invalid arguments"),
+    }
+}
+
+fn run_app(arguments: &[String]) {
+    let mut port = 4_173;
+    let mut open_browser = true;
+    let mut index = 0;
+    while index < arguments.len() {
+        match arguments[index].as_str() {
+            "--port" => {
+                port = match argument_value(arguments, &mut index, "--port") {
+                    Ok(port) => port,
+                    Err(error) => fail(&error),
+                };
+            }
+            "--no-open" => open_browser = false,
+            unknown => fail(&format!("unknown app option: {unknown}")),
+        }
+        index += 1;
+    }
+    if port == 0 {
+        fail("port must be positive");
+    }
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => fail(&format!("failed to start app runtime: {error}")),
+    };
+    if let Err(error) = runtime.block_on(app::run(port, open_browser)) {
+        fail(&error);
     }
 }
 
@@ -414,6 +444,7 @@ fn print_usage() {
     println!();
     println!("Usage:");
     println!("  hi");
+    println!("  hi app [--port <port>] [--no-open]");
     println!("  hi perft <fen> <depth>");
     println!(
         "  hi prepare --input <games.pgn.zst> [--input <more.pgn.zst> ...] [--train <train.bin>] [--validation <validation.bin>]"

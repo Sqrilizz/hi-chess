@@ -48,7 +48,31 @@ cargo build --release
 
 The executable is written to `target/release/hi`.
 
-A stripped Linux x86-64 binary and the `hi-v3-mixed.bpk` model are also available in the [HI 0.11.0 release](https://github.com/Sqrilizz/hi-chess/releases/tag/v0.11.0). Extract the model into `models/hi-v3-mixed.bpk` next to the executable before running with neural levels.
+A stripped Linux x86-64 binary and the `hi-v3-mixed.bpk` model are also available in the [HI 0.12.0 release](https://github.com/Sqrilizz/hi-chess/releases/tag/v0.12.0). Extract the model into `models/hi-v3-mixed.bpk` next to the executable before running the app or neural UCI levels.
+
+## Local app
+
+```bash
+./target/release/hi app
+```
+
+The app opens at `http://127.0.0.1:4173`. It provides a Lichess-inspired local board, five levels, model selection, clocks, takeback, board flipping, move review, an evaluation graph, the HI avatar and original bot reactions. No account or cloud service is used.
+
+![HI local app](assets/app-preview.png)
+
+Use `--port <port>` to change the local port and `--no-open` to disable automatic browser opening. Keep the `models/` directory next to the executable.
+
+The frontend source is in `app/`. To rebuild the embedded interface:
+
+```bash
+cd app
+npm ci
+npm run build
+cd ..
+cargo build --release
+```
+
+The production files in `app/dist/` are committed so a normal Cargo build includes the app without requiring Node. With the app server running, the browser smoke test can be repeated with `cd app && npm ci && npm run test:ui`.
 
 ## Run as a UCI engine
 
@@ -292,6 +316,8 @@ cargo fmt --all -- --check
 
 ## Project structure
 
+- `src/app.rs` — local app server, game sessions and engine bridge;
+- `app/` — React frontend, board UI and review interface;
 - `src/uci.rs` — UCI protocol and search management;
 - `src/search.rs` — alpha-beta, PVS, quiescence and search limits;
 - `src/transposition.rs` — transposition table;

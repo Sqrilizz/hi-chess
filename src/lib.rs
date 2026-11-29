@@ -1,3 +1,4 @@
+pub mod app;
 pub mod arena;
 pub mod bench;
 pub mod dataset;

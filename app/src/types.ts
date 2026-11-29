@@ -1,0 +1,77 @@
+export type Color = 'white' | 'black';
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  path: string;
+  size_bytes: number;
+  default: boolean;
+}
+
+export interface PublicState {
+  game_id: number;
+  initial_fen: string;
+  fen: string;
+  moves: string[];
+  player: Color;
+  level: number;
+  model: string;
+  white_ms: number;
+  black_ms: number;
+  increment_ms: number;
+  thinking: boolean;
+  result: string | null;
+  result_reason: string | null;
+  message: string;
+  avatar_moment: string;
+  turn: Color;
+}
+
+export type MoveLabel =
+  | 'brilliant'
+  | 'great'
+  | 'best'
+  | 'good'
+  | 'inaccuracy'
+  | 'mistake'
+  | 'blunder';
+
+export interface ReviewAlternative {
+  uci: string;
+  score_cp: number;
+  win_probability: number;
+}
+
+export interface ReviewMove {
+  ply: number;
+  color: Color;
+  uci: string;
+  fen_before: string;
+  fen_after: string;
+  best_move: string;
+  alternatives: ReviewAlternative[];
+  label: MoveLabel;
+  centipawn_loss: number;
+  win_probability_before: number;
+  win_probability_after: number;
+  evaluation_before: number;
+  evaluation_after: number;
+  missed_win: boolean;
+  search_depth: number;
+  nodes: number;
+  comment: string | null;
+}
+
+export interface GameReview {
+  version: number;
+  initial_fen: string;
+  player: Color;
+  requested_depth: number;
+  moves: ReviewMove[];
+  accuracy: {
+    white: number;
+    black: number;
+  };
+  result: string | null;
+  closing_line: string | null;
+}

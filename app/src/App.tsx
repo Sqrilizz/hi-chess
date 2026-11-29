@@ -1,0 +1,638 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Chess, type Square } from 'chess.js';
+import { Chessboard } from 'react-chessboard';
+import {
+  ArrowLeftRight,
+  BarChart3,
+  Brain,
+  ChevronLeft,
+  ChevronRight,
+  Cpu,
+  Flag,
+  LoaderCircle,
+  MessageCircle,
+  Moon,
+  Play,
+  RotateCcw,
+  Sun,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import {
+  getModels,
+  getState,
+  newGame,
+  resign,
+  reviewGame,
+  say,
+  sendMove,
+  takeback,
+} from './api';
+import type {
+  Color,
+  GameReview,
+  ModelInfo,
+  MoveLabel,
+  PublicState,
+  ReviewMove,
+} from './types';
+
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+
+const levels = [
+  { value: 1, name: 'Новичок', note: 'Топ-3 хода, безопасный поиск' },
+  { value: 2, name: 'Ученик', note: 'Топ-6, аккуратная игра' },
+  { value: 3, name: 'Клубный', note: 'Поиск + человеческая policy' },
+  { value: 4, name: 'Сильный', note: 'Глубже поиск, меньше ошибок' },
+  { value: 5, name: 'HI', note: 'Полный поиск, 64 кандидата' },
+];
+
+const timeControls = [
+  { label: '3 + 2', base: 180_000, increment: 2_000 },
+  { label: '5 + 3', base: 300_000, increment: 3_000 },
+  { label: '10 + 0', base: 600_000, increment: 0 },
+  { label: 'Без часов', base: 3_600_000, increment: 0 },
+];
+
+const labelNames: Record<MoveLabel, string> = {
+  brilliant: 'Блестяще',
+  great: 'Отлично',
+  best: 'Лучший',
+  good: 'Хорошо',
+  inaccuracy: 'Неточность',
+  mistake: 'Ошибка',
+  blunder: 'Зевок',
+};
+
+function buildGame(initialFen: string, moves: string[]) {
+  const game = new Chess();
+  if (initialFen !== START_FEN) game.load(initialFen);
+  for (const uci of moves) game.move(uci);
+  return game;
+}
+
+function formatClock(milliseconds: number) {
+  const totalSeconds = Math.max(0, Math.ceil(milliseconds / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+function formatScore(score: number) {
+  if (score > 0) return `+${(score / 100).toFixed(1)}`;
+  return (score / 100).toFixed(1);
+}
+
+function materialBalance(game: Chess) {
+  const values: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+  let balance = 0;
+  for (const row of game.board()) {
+    for (const piece of row) {
+      if (!piece) continue;
+      balance += values[piece.type] * (piece.color === 'w' ? 1 : -1);
+    }
+  }
+  return balance;
+}
+
+export default function App() {
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [state, setState] = useState<PublicState | null>(null);
+  const [level, setLevel] = useState(3);
+  const [model, setModel] = useState('models/hi-v3-mixed.bpk');
+  const [player, setPlayer] = useState<'white' | 'black' | 'random'>('white');
+  const [timeControl, setTimeControl] = useState(1);
+  const [orientation, setOrientation] = useState<Color>('white');
+  const [theme, setTheme] = useState<'light' | 'dark'>(() =>
+    localStorage.getItem('hi-theme') === 'dark' ? 'dark' : 'light',
+  );
+  const [sound, setSound] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [review, setReview] = useState<GameReview | null>(null);
+  const [reviewDepth, setReviewDepth] = useState(6);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewIndex, setReviewIndex] = useState(0);
+  const previousMoveCount = useRef(0);
+  const audioContext = useRef<AudioContext | null>(null);
+
+  const game = useMemo(
+    () => buildGame(state?.initial_fen ?? START_FEN, state?.moves ?? []),
+    [state?.initial_fen, state?.moves],
+  );
+  const history = useMemo(() => game.history({ verbose: true }), [game]);
+  const lastMove = history.at(-1);
+  const balance = materialBalance(game);
+  const whiteAdvantage = Math.max(-8, Math.min(8, balance));
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('hi-theme', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    let active = true;
+    getModels()
+      .then(async (available) => {
+        if (!active) return;
+        setModels(available);
+        const selected = available.find((item) => item.default) ?? available[0];
+        if (selected) setModel(selected.path);
+        const initial = await newGame({
+          level: 3,
+          model: selected?.path ?? 'models/hi-v3-mixed.bpk',
+          player: 'white',
+          base_ms: 300_000,
+          increment_ms: 3_000,
+        });
+        if (active) setState(initial);
+      })
+      .catch((reason: unknown) => {
+        if (active) setError(reason instanceof Error ? reason.message : String(reason));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      getState()
+        .then(setState)
+        .catch((reason: unknown) =>
+          setError(reason instanceof Error ? reason.message : String(reason)),
+        );
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!state) return;
+    const count = state.moves.length;
+    if (count > previousMoveCount.current && sound) playTone();
+    previousMoveCount.current = count;
+    if (state.game_id > 0 && orientation !== state.player && count === 0) {
+      setOrientation(state.player);
+    }
+  }, [state?.moves.length, state?.game_id, sound]);
+
+  useEffect(() => {
+    if (!review) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setReview(null);
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [review]);
+
+  function playTone() {
+    try {
+      audioContext.current ??= new AudioContext();
+      const oscillator = audioContext.current.createOscillator();
+      const gain = audioContext.current.createGain();
+      oscillator.type = 'sine';
+      oscillator.frequency.value = 520;
+      gain.gain.setValueAtTime(0.035, audioContext.current.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioContext.current.currentTime + 0.08);
+      oscillator.connect(gain);
+      gain.connect(audioContext.current.destination);
+      oscillator.start();
+      oscillator.stop(audioContext.current.currentTime + 0.08);
+    } catch {
+      setSound(false);
+    }
+  }
+
+  async function startGame() {
+    setLoading(true);
+    setError('');
+    setReview(null);
+    try {
+      const selectedTime = timeControls[timeControl];
+      const next = await newGame({
+        level,
+        model,
+        player,
+        base_ms: selectedTime.base,
+        increment_ms: selectedTime.increment,
+      });
+      setState(next);
+      setOrientation(next.player);
+      previousMoveCount.current = 0;
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function movePiece(from: string, to: string) {
+    if (!state || state.thinking || state.result) return false;
+    try {
+      const candidate = buildGame(state.initial_fen, state.moves);
+      const move = candidate.move({ from, to, promotion: 'q' });
+      if (!move) return false;
+      void sendMove(move.lan)
+        .then(setState)
+        .catch((reason: unknown) =>
+          setError(reason instanceof Error ? reason.message : String(reason)),
+        );
+      return true;
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+      return false;
+    }
+  }
+
+  async function runAction(action: () => Promise<PublicState>) {
+    setError('');
+    try {
+      setState(await action());
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+
+  async function openReview() {
+    if (!state?.moves.length) return;
+    setReviewLoading(true);
+    setError('');
+    try {
+      const result = await reviewGame(reviewDepth);
+      setReview(result);
+      setReviewIndex(0);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setReviewLoading(false);
+    }
+  }
+
+  async function refreshLine() {
+    if (!state) return;
+    try {
+      const result = await say(state.avatar_moment, Math.floor(Math.random() * 4));
+      setState({ ...state, message: result.line });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+
+  const squareStyles = lastMove
+    ? {
+        [lastMove.from]: { backgroundColor: 'rgba(246, 205, 75, 0.48)' },
+        [lastMove.to]: { backgroundColor: 'rgba(246, 205, 75, 0.62)' },
+      }
+    : {};
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <img src="/hi-logo.jpg" alt="HI" />
+          <div>
+            <strong>HI Chess</strong>
+            <span>Твой шахматный тренер</span>
+          </div>
+        </div>
+        <div className="topbar-actions">
+          <span className="local-badge"><Cpu size={14} /> Локальный движок</span>
+          <button className="icon-button" onClick={() => setSound(!sound)} aria-label={sound ? 'Выключить звук' : 'Включить звук'}>
+            {sound ? <Volume2 size={19} /> : <VolumeX size={19} />}
+          </button>
+          <button className="icon-button" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label="Сменить тему">
+            {theme === 'light' ? <Moon size={19} /> : <Sun size={19} />}
+          </button>
+        </div>
+      </header>
+
+      <main className="workspace">
+        <aside className="setup-panel">
+          <div className="section-heading">
+            <span className="eyebrow">Новая партия</span>
+            <h1>Выбери уровень</h1>
+          </div>
+          <div className="level-list" role="radiogroup" aria-label="Уровень HI">
+            {levels.map((item) => (
+              <button
+                key={item.value}
+                className={`level-option ${level === item.value ? 'selected' : ''}`}
+                onClick={() => setLevel(item.value)}
+                role="radio"
+                aria-checked={level === item.value}
+              >
+                <span className="level-number">{item.value}</span>
+                <span><strong>{item.name}</strong><small>{item.note}</small></span>
+              </button>
+            ))}
+          </div>
+
+          <label className="field">
+            <span>Модель</span>
+            <select value={model} onChange={(event) => setModel(event.target.value)}>
+              {models.map((item) => (
+                <option key={item.id} value={item.path}>
+                  {item.name} · {(item.size_bytes / 1024 / 1024).toFixed(0)} MB
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="field">
+            <span>Твой цвет</span>
+            <div className="segmented">
+              {(['white', 'random', 'black'] as const).map((value) => (
+                <button key={value} className={player === value ? 'active' : ''} onClick={() => setPlayer(value)}>
+                  {value === 'white' ? 'Белые' : value === 'black' ? 'Чёрные' : 'Случайно'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <label className="field">
+            <span>Контроль времени</span>
+            <select value={timeControl} onChange={(event) => setTimeControl(Number(event.target.value))}>
+              {timeControls.map((item, index) => (
+                <option key={item.label} value={index}>{item.label}</option>
+              ))}
+            </select>
+          </label>
+
+          <button className="primary-button play-button" onClick={startGame} disabled={loading}>
+            {loading ? <LoaderCircle className="spin" size={18} /> : <Play size={18} />}
+            Начать партию
+          </button>
+          <p className="privacy-note">Всё работает на этом компьютере. Никаких аккаунтов и облака.</p>
+        </aside>
+
+        <section className="board-column" aria-label="Шахматная доска">
+          {state && (
+            <>
+              <PlayerBar
+                name={state.player === 'white' ? 'HI' : 'Ты'}
+                subtitle={state.player === 'white' ? `Уровень ${state.level}` : 'Игрок'}
+                clock={state.player === 'white' ? state.black_ms : state.white_ms}
+                active={state.turn === state.player && !state.result}
+                avatar={state.player === 'white'}
+              />
+              <div className="board-wrap">
+                <div className="eval-bar" aria-label="Оценка материала">
+                  <div className="eval-white" style={{ height: `${50 + whiteAdvantage * 6}%` }} />
+                  <span>{balance === 0 ? '0.0' : formatScore(balance * 100)}</span>
+                </div>
+                <Chessboard
+                  options={{
+                    position: game.fen(),
+                    boardOrientation: orientation,
+                    allowDragging: !state.thinking && !state.result && game.turn() === (state.player === 'white' ? 'w' : 'b'),
+                    canDragPiece: ({ square }) => typeof square === 'string' && game.moves({ square: square as Square, verbose: true }).length > 0,
+                    onPieceDrop: ({ sourceSquare, targetSquare }) =>
+                      sourceSquare && targetSquare ? movePiece(sourceSquare, targetSquare) : false,
+                    squareStyles,
+                    lightSquareStyle: { backgroundColor: '#ebecd0' },
+                    darkSquareStyle: { backgroundColor: '#739552' },
+                    boardStyle: { borderRadius: '6px', overflow: 'hidden' },
+                    animationDurationInMs: 180,
+                    showNotation: true,
+                  }}
+                />
+              </div>
+              <PlayerBar
+                name={state.player === 'white' ? 'Ты' : 'HI'}
+                subtitle={state.player === 'white' ? 'Игрок' : `Уровень ${state.level}`}
+                clock={state.player === 'white' ? state.white_ms : state.black_ms}
+                active={state.turn !== state.player && !state.result}
+                avatar={state.player !== 'white'}
+              />
+            </>
+          )}
+
+          <div className="board-status" aria-live="polite">
+            <span className={`status-dot ${state?.thinking ? 'thinking' : ''}`} />
+            {state?.result
+              ? `Партия завершена: ${state.result} · ${state.result_reason}`
+              : state?.thinking
+                ? 'HI думает…'
+                : 'Твой ход'}
+          </div>
+          <div className="board-actions">
+            <button onClick={() => setOrientation(orientation === 'white' ? 'black' : 'white')}><ArrowLeftRight size={17} /> Перевернуть</button>
+            <button onClick={() => runAction(takeback)} disabled={!state?.moves.length || state.thinking}><RotateCcw size={17} /> Отменить</button>
+            <button onClick={() => runAction(resign)} disabled={!state || !!state.result}><Flag size={17} /> Сдаться</button>
+            <button className="review-button" onClick={openReview} disabled={!state?.moves.length || reviewLoading}>
+              {reviewLoading ? <LoaderCircle className="spin" size={17} /> : <BarChart3 size={17} />} Разбор
+            </button>
+          </div>
+        </section>
+
+        <aside className="game-panel">
+          <section className="coach-card">
+            <div className={`avatar avatar-${state?.avatar_moment ?? 'game-start'}`}>
+              <img src="/hi-avatar.svg" alt="Аватар HI" />
+              <span className="avatar-status" />
+            </div>
+            <div className="coach-copy">
+              <div className="coach-title"><span>HI говорит</span><button onClick={refreshLine} aria-label="Другая реплика"><MessageCircle size={16} /></button></div>
+              <p>{state?.message ?? 'Загружаю модель…'}</p>
+            </div>
+          </section>
+
+          <section className="moves-panel">
+            <div className="panel-title"><h2>Ходы</h2><span>{state?.moves.length ?? 0}</span></div>
+            <div className="move-table">
+              {history.length === 0 && <div className="empty-state">Сделай первый ход.<br />HI уже готов.</div>}
+              {Array.from({ length: Math.ceil(history.length / 2) }, (_, row) => (
+                <div className="move-row" key={row}>
+                  <span className="move-number">{row + 1}.</span>
+                  {[history[row * 2], history[row * 2 + 1]].map((move, index) => (
+                    <span className="move-san" key={index}>{move?.san ?? ''}</span>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <button className="primary-button full-review" onClick={openReview} disabled={!state?.moves.length || reviewLoading}>
+            <Brain size={18} /> Разобрать партию
+          </button>
+          <div className="model-status">
+            <Cpu size={16} />
+            <div><strong>{models.find((item) => item.path === state?.model)?.name ?? 'HI v3'}</strong><span>Policy + WDL · Vulkan</span></div>
+          </div>
+        </aside>
+      </main>
+
+      {error && <div className="toast" role="alert"><span>{error}</span><button onClick={() => setError('')} aria-label="Закрыть"><X size={16} /></button></div>}
+
+      {review && (
+        <ReviewModal
+          review={review}
+          depth={reviewDepth}
+          setDepth={setReviewDepth}
+          onClose={() => setReview(null)}
+          onReload={openReview}
+          loading={reviewLoading}
+          index={reviewIndex}
+          setIndex={setReviewIndex}
+        />
+      )}
+    </div>
+  );
+}
+
+function PlayerBar({ name, subtitle, clock, active, avatar }: { name: string; subtitle: string; clock: number; active: boolean; avatar: boolean }) {
+  return (
+    <div className={`player-bar ${active ? 'active' : ''}`}>
+      <div className="player-identity">
+        {avatar ? <img src="/hi-avatar.svg" alt="" /> : <div className="human-avatar">Ты</div>}
+        <div><strong>{name}</strong><span>{subtitle}</span></div>
+      </div>
+      <div className={`clock ${active ? 'running' : ''}`}>{formatClock(clock)}</div>
+    </div>
+  );
+}
+
+function ReviewModal({
+  review,
+  depth,
+  setDepth,
+  onClose,
+  onReload,
+  loading,
+  index,
+  setIndex,
+}: {
+  review: GameReview;
+  depth: number;
+  setDepth: (depth: number) => void;
+  onClose: () => void;
+  onReload: () => void;
+  loading: boolean;
+  index: number;
+  setIndex: (index: number) => void;
+}) {
+  const selected = review.moves[index];
+  const preview = useMemo(
+    () => buildGame(review.initial_fen, review.moves.slice(0, index + 1).map((move) => move.uci)),
+    [review, index],
+  );
+  const previous = index > 0 ? review.moves[index - 1] : null;
+  const hasWhiteMoves = review.moves.some((move) => move.color === 'white');
+  const hasBlackMoves = review.moves.some((move) => move.color === 'black');
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <section className="review-modal" role="dialog" aria-modal="true" aria-labelledby="review-title">
+        <header className="modal-header">
+          <div><span className="eyebrow">Game review</span><h2 id="review-title">Разбор партии</h2></div>
+          <div className="review-tools">
+            <select value={depth} onChange={(event) => setDepth(Number(event.target.value))} aria-label="Глубина разбора">
+              <option value={4}>Быстро · 4</option>
+              <option value={6}>Обычно · 6</option>
+              <option value={8}>Глубже · 8</option>
+              <option value={10}>Максимум · 10</option>
+            </select>
+            <button onClick={onReload} disabled={loading}>{loading ? <LoaderCircle className="spin" size={17} /> : <RotateCcw size={17} />} Обновить</button>
+            <button className="icon-button" onClick={onClose} aria-label="Закрыть разбор"><X size={20} /></button>
+          </div>
+        </header>
+
+        <div className="accuracy-row">
+          <div><span>Белые</span><strong>{hasWhiteMoves ? review.accuracy.white.toFixed(1) : '—'}</strong></div>
+          <div className="review-result">{review.result ?? 'Партия идёт'}<small>{review.closing_line}</small></div>
+          <div><span>Чёрные</span><strong>{hasBlackMoves ? review.accuracy.black.toFixed(1) : '—'}</strong></div>
+        </div>
+
+        <div className="review-content">
+          <div className="review-board-column">
+            <Chessboard
+              options={{
+                position: preview.fen(),
+                allowDragging: false,
+                boardOrientation: 'white',
+                lightSquareStyle: { backgroundColor: '#ebecd0' },
+                darkSquareStyle: { backgroundColor: '#739552' },
+                boardStyle: { borderRadius: '6px', overflow: 'hidden' },
+                squareStyles: selected
+                  ? {
+                      [selected.uci.slice(0, 2)]: { backgroundColor: 'rgba(246, 205, 75, 0.48)' },
+                      [selected.uci.slice(2, 4)]: { backgroundColor: 'rgba(246, 205, 75, 0.62)' },
+                    }
+                  : {},
+              }}
+            />
+            <div className="review-navigation">
+              <button onClick={() => setIndex(Math.max(0, index - 1))} disabled={index === 0}><ChevronLeft size={18} /> Назад</button>
+              <span>{index + 1} / {review.moves.length}</span>
+              <button onClick={() => setIndex(Math.min(review.moves.length - 1, index + 1))} disabled={index === review.moves.length - 1}>Далее <ChevronRight size={18} /></button>
+            </div>
+            {selected && (
+              <div className={`move-verdict verdict-${selected.label}`}>
+                <span className="verdict-label">{labelNames[selected.label]}</span>
+                <strong>{selected.uci}</strong>
+                <span>Лучше: {selected.best_move}</span>
+                <span>Потеря: {selected.centipawn_loss} cp</span>
+                {selected.missed_win && <span className="missed-win">Был пропущен выигрыш</span>}
+              </div>
+            )}
+          </div>
+
+          <div className="review-details">
+            <EvalGraph moves={review.moves} selectedIndex={index} onSelect={setIndex} />
+            <div className="review-move-list">
+              {review.moves.map((move, moveIndex) => (
+                <button key={move.ply} className={moveIndex === index ? 'selected' : ''} onClick={() => setIndex(moveIndex)}>
+                  <span className="review-ply">{move.ply}.</span>
+                  <span className="review-uci">{move.uci}</span>
+                  <span className={`label-chip label-${move.label}`}>{labelNames[move.label]}</span>
+                  <span className="review-loss">{move.centipawn_loss}</span>
+                </button>
+              ))}
+            </div>
+            {selected?.comment && <div className="review-comment"><MessageCircle size={17} /><p>{selected.comment}</p></div>}
+            {previous && <div className="review-footnote">Оценка белых: {formatScore(previous.evaluation_after)} · глубина {selected.search_depth}</div>}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function EvalGraph({ moves, selectedIndex, onSelect }: { moves: ReviewMove[]; selectedIndex: number; onSelect: (index: number) => void }) {
+  const width = 520;
+  const height = 150;
+  const values = [0, ...moves.map((move) => Math.max(-900, Math.min(900, move.evaluation_after)))];
+  const points = values.map((value, index) => {
+    const x = (index / Math.max(1, values.length - 1)) * width;
+    const y = height / 2 - (value / 900) * (height / 2 - 10);
+    return `${x},${y}`;
+  });
+  const selectedX = (selectedIndex / Math.max(1, values.length - 1)) * width;
+
+  return (
+    <div className="eval-graph">
+      <div className="panel-title"><h3>Оценка</h3><span>белые</span></div>
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="График оценки партии">
+        <rect x="0" y="0" width={width} height={height / 2} fill="var(--graph-white)" />
+        <rect x="0" y={height / 2} width={width} height={height / 2} fill="var(--graph-black)" />
+        <line x1="0" y1={height / 2} x2={width} y2={height / 2} stroke="var(--border)" />
+        <polyline points={points.join(' ')} fill="none" stroke="var(--accent)" strokeWidth="3" strokeLinejoin="round" />
+        <line x1={selectedX} y1="0" x2={selectedX} y2={height} stroke="var(--text)" strokeWidth="1" opacity=".35" />
+        {moves.map((move, index) => (
+          <circle
+            key={move.ply}
+            cx={(index / Math.max(1, moves.length)) * width}
+            cy={height / 2 - (Math.max(-900, Math.min(900, move.evaluation_after)) / 900) * (height / 2 - 10)}
+            r="8"
+            fill="transparent"
+            onClick={() => onSelect(index)}
+          />
+        ))}
+      </svg>
+    </div>
+  );
+}
