@@ -4,7 +4,6 @@ import { Chessboard } from 'react-chessboard';
 import {
   ArrowLeftRight,
   BarChart3,
-  Brain,
   ChevronLeft,
   ChevronRight,
   Cpu,
@@ -110,6 +109,7 @@ export default function App() {
   );
   const [sound, setSound] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [setupOpen, setSetupOpen] = useState(false);
   const [error, setError] = useState('');
   const [review, setReview] = useState<GameReview | null>(null);
   const [reviewDepth, setReviewDepth] = useState(6);
@@ -213,6 +213,7 @@ export default function App() {
     setError('');
     setReview(null);
     setSelectedSquare(null);
+    setSetupOpen(false);
     try {
       const selectedTime = timeControls[timeControl];
       const next = await newGame({
@@ -331,82 +332,26 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="topbar">
-        <div className="brand">
-          <img src="/hi-logo.jpg" alt="HI" />
-          <div>
-            <strong>HI Chess</strong>
-            <span>Твой шахматный тренер</span>
-          </div>
-        </div>
+        <button className="brand" onClick={() => setSetupOpen(true)} aria-label="HI Chess — новая игра">
+          <img src="/hi-avatar.jpg" alt="HI" />
+          <strong>HI</strong>
+        </button>
+        <nav className="main-nav" aria-label="Основная навигация">
+          <button className="active" onClick={() => setSetupOpen(true)}>Играть</button>
+          <button onClick={openReview} disabled={!state?.moves.length || reviewLoading}>Разбор</button>
+        </nav>
         <div className="topbar-actions">
-          <span className="local-badge"><Cpu size={14} /> Локальный движок</span>
+          <span className="local-label">Локально</span>
           <button className="icon-button" onClick={() => setSound(!sound)} aria-label={sound ? 'Выключить звук' : 'Включить звук'}>
-            {sound ? <Volume2 size={19} /> : <VolumeX size={19} />}
+            {sound ? <Volume2 size={18} /> : <VolumeX size={18} />}
           </button>
           <button className="icon-button" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label="Сменить тему">
-            {theme === 'light' ? <Moon size={19} /> : <Sun size={19} />}
+            {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
           </button>
         </div>
       </header>
 
       <main className="workspace">
-        <aside className="setup-panel">
-          <div className="section-heading">
-            <span className="eyebrow">Новая партия</span>
-            <h1>Выбери уровень</h1>
-          </div>
-          <div className="level-list" role="radiogroup" aria-label="Уровень HI">
-            {levels.map((item) => (
-              <button
-                key={item.value}
-                className={`level-option ${level === item.value ? 'selected' : ''}`}
-                onClick={() => setLevel(item.value)}
-                role="radio"
-                aria-checked={level === item.value}
-              >
-                <span className="level-number">{item.value}</span>
-                <span><strong>{item.name}</strong><small>{item.note}</small></span>
-              </button>
-            ))}
-          </div>
-
-          <label className="field">
-            <span>Модель</span>
-            <select value={model} onChange={(event) => setModel(event.target.value)}>
-              {models.map((item) => (
-                <option key={item.id} value={item.path}>
-                  {item.name} · {(item.size_bytes / 1024 / 1024).toFixed(0)} MB
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <div className="field">
-            <span>Твой цвет</span>
-            <div className="segmented">
-              {(['white', 'random', 'black'] as const).map((value) => (
-                <button key={value} className={player === value ? 'active' : ''} onClick={() => setPlayer(value)}>
-                  {value === 'white' ? 'Белые' : value === 'black' ? 'Чёрные' : 'Случайно'}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <label className="field">
-            <span>Контроль времени</span>
-            <select value={timeControl} onChange={(event) => setTimeControl(Number(event.target.value))}>
-              {timeControls.map((item, index) => (
-                <option key={item.label} value={index}>{item.label}</option>
-              ))}
-            </select>
-          </label>
-
-          <button className="primary-button play-button" onClick={startGame} disabled={loading}>
-            {loading ? <LoaderCircle className="spin" size={18} /> : <Play size={18} />}
-            Начать партию
-          </button>
-          <p className="privacy-note">Всё работает на этом компьютере. Никаких аккаунтов и облака.</p>
-        </aside>
 
         <section className="board-column" aria-label="Шахматная доска">
           {state && (
@@ -464,24 +409,10 @@ export default function App() {
             <button onClick={() => setOrientation(orientation === 'white' ? 'black' : 'white')}><ArrowLeftRight size={17} /> Перевернуть</button>
             <button onClick={() => runAction(takeback)} disabled={!state?.moves.length || state.thinking}><RotateCcw size={17} /> Отменить</button>
             <button onClick={() => runAction(resign)} disabled={!state || !!state.result}><Flag size={17} /> Сдаться</button>
-            <button className="review-button" onClick={openReview} disabled={!state?.moves.length || reviewLoading}>
-              {reviewLoading ? <LoaderCircle className="spin" size={17} /> : <BarChart3 size={17} />} Разбор
-            </button>
           </div>
         </section>
 
         <aside className="game-panel">
-          <section className="coach-card">
-            <div className={`avatar avatar-${state?.avatar_moment ?? 'game-start'}`}>
-              <img src="/hi-avatar.jpg" alt="Аватар HI" />
-              <span className="avatar-status" />
-            </div>
-            <div className="coach-copy">
-              <div className="coach-title"><span>HI говорит</span><button onClick={refreshLine} aria-label="Другая реплика"><MessageCircle size={16} /></button></div>
-              <p>{state?.message ?? 'Загружаю модель…'}</p>
-            </div>
-          </section>
-
           <section className="moves-panel">
             <div className="panel-title"><h2>Ходы</h2><span>{state?.moves.length ?? 0}</span></div>
             <div className="move-table">
@@ -497,17 +428,50 @@ export default function App() {
             </div>
           </section>
 
-          <button className="primary-button full-review" onClick={openReview} disabled={!state?.moves.length || reviewLoading}>
-            <Brain size={18} /> Разобрать партию
-          </button>
+          <div className="side-actions">
+            <button className="secondary-button" onClick={() => setSetupOpen(true)}><Play size={17} /> Новая игра</button>
+            <button className="primary-button" onClick={openReview} disabled={!state?.moves.length || reviewLoading}>
+              {reviewLoading ? <LoaderCircle className="spin" size={17} /> : <BarChart3 size={17} />} Разбор
+            </button>
+          </div>
+
+          <section className="coach-card">
+            <div className={`avatar avatar-${state?.avatar_moment ?? 'game-start'}`}>
+              <img src="/hi-avatar.jpg" alt="Аватар HI" />
+              <span className="avatar-status" />
+            </div>
+            <div className="coach-copy">
+              <div className="coach-title"><span>HI</span><button onClick={refreshLine} aria-label="Другая реплика"><MessageCircle size={16} /></button></div>
+              <p>{state?.message ?? 'Загружаю модель…'}</p>
+            </div>
+          </section>
+
           <div className="model-status">
-            <Cpu size={16} />
-            <div><strong>{models.find((item) => item.path === state?.model)?.name ?? 'HI v3'}</strong><span>Policy + WDL · Vulkan</span></div>
+            <Cpu size={15} />
+            <span>{models.find((item) => item.path === state?.model)?.name ?? 'HI v3'}</span>
+            <span className="model-local">локально</span>
           </div>
         </aside>
       </main>
 
       {error && <div className="toast" role="alert"><span>{error}</span><button onClick={() => setError('')} aria-label="Закрыть"><X size={16} /></button></div>}
+
+      {setupOpen && (
+        <SetupModal
+          level={level}
+          setLevel={setLevel}
+          model={model}
+          setModel={setModel}
+          player={player}
+          setPlayer={setPlayer}
+          timeControl={timeControl}
+          setTimeControl={setTimeControl}
+          models={models}
+          loading={loading}
+          onClose={() => setSetupOpen(false)}
+          onStart={startGame}
+        />
+      )}
 
       {review && (
         <ReviewModal
@@ -521,6 +485,83 @@ export default function App() {
           setIndex={setReviewIndex}
         />
       )}
+    </div>
+  );
+}
+
+function SetupModal({
+  level,
+  setLevel,
+  model,
+  setModel,
+  player,
+  setPlayer,
+  timeControl,
+  setTimeControl,
+  models,
+  loading,
+  onClose,
+  onStart,
+}: {
+  level: number;
+  setLevel: (level: number) => void;
+  model: string;
+  setModel: (model: string) => void;
+  player: 'white' | 'black' | 'random';
+  setPlayer: (player: 'white' | 'black' | 'random') => void;
+  timeControl: number;
+  setTimeControl: (timeControl: number) => void;
+  models: ModelInfo[];
+  loading: boolean;
+  onClose: () => void;
+  onStart: () => void;
+}) {
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <form className="setup-modal" role="dialog" aria-modal="true" aria-labelledby="setup-title" onSubmit={(event) => { event.preventDefault(); onStart(); }}>
+        <header className="setup-header">
+          <div><span className="eyebrow">Играть с HI</span><h2 id="setup-title">Новая игра</h2></div>
+          <button type="button" className="icon-button" onClick={onClose} aria-label="Закрыть настройки"><X size={20} /></button>
+        </header>
+        <label className="field">
+          <span>Уровень</span>
+          <select value={level} onChange={(event) => setLevel(Number(event.target.value))}>
+            {levels.map((item) => (
+              <option key={item.value} value={item.value}>{item.value}. {item.name} — {item.note}</option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>Модель</span>
+          <select value={model} onChange={(event) => setModel(event.target.value)}>
+            {models.map((item) => (
+              <option key={item.id} value={item.path}>{item.name}</option>
+            ))}
+          </select>
+        </label>
+        <div className="field">
+          <span>Твой цвет</span>
+          <div className="segmented">
+            {(['white', 'random', 'black'] as const).map((value) => (
+              <button type="button" key={value} className={player === value ? 'active' : ''} onClick={() => setPlayer(value)}>
+                {value === 'white' ? 'Белые' : value === 'black' ? 'Чёрные' : 'Случайно'}
+              </button>
+            ))}
+          </div>
+        </div>
+        <label className="field">
+          <span>Время</span>
+          <select value={timeControl} onChange={(event) => setTimeControl(Number(event.target.value))}>
+            {timeControls.map((item, index) => (
+              <option key={item.label} value={index}>{item.label}</option>
+            ))}
+          </select>
+        </label>
+        <button className="primary-button setup-play" disabled={loading}>
+          {loading ? <LoaderCircle className="spin" size={18} /> : <Play size={18} />} Играть
+        </button>
+        <p className="privacy-note">Локальная партия. Без регистрации и облака.</p>
+      </form>
     </div>
   );
 }
