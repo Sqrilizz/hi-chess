@@ -37,7 +37,7 @@
       "missed_win": false,
       "search_depth": 4,
       "nodes": 23327,
-      "comment": "Разумно."
+      "comment": "Reasonable."
     },
     {
       "ply": 2,
@@ -107,7 +107,7 @@
       "missed_win": false,
       "search_depth": 4,
       "nodes": 44688,
-      "comment": "Такой ход я бы не рекомендовал."
+      "comment": "I wouldn't recommend that move."
     },
     {
       "ply": 4,
@@ -150,5 +150,5 @@
     "black": 100.0
   },
   "result": "0-1",
-  "closing_line": "Мне есть чему поучиться. Хорошая партия."
+  "closing_line": "I have something to learn. Good game."
 }

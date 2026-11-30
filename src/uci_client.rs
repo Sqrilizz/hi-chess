@@ -10,6 +10,7 @@ use std::{
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 enum OutputEvent {
     Line(String),
@@ -82,7 +83,15 @@ impl UciEngine {
         self.send(&format!(
             "go wtime {white_time_ms} btime {black_time_ms} winc {white_increment_ms} binc {black_increment_ms}"
         ))?;
-        let line = self.wait_for_line("bestmove", timeout)?;
+        let line = match self.wait_for_line("bestmove", timeout) {
+            Ok(line) => line,
+            Err(error) => {
+                self.send("stop")
+                    .map_err(|stop_error| format!("{error}; {stop_error}"))?;
+                self.wait_for_line("bestmove", STOP_TIMEOUT)
+                    .map_err(|stop_error| format!("{error}; {stop_error}"))?
+            }
+        };
         parse_bestmove(&line)
     }
 

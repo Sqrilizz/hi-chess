@@ -16,13 +16,16 @@ use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
+    path::PathBuf,
     str::FromStr,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 const DEFAULT_MODEL: &str = "models/hi-v3-mixed.bpk";
+const LOGS_DIR: &str = "logs";
+const ENGINE_MOVE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(RustEmbed)]
 #[folder = "app/dist/"]
@@ -42,6 +45,7 @@ pub struct NewGameRequest {
     pub level: u8,
     pub model: String,
     pub player: String,
+    pub player_name: Option<String>,
     pub base_ms: u64,
     pub increment_ms: u64,
     pub white_level: Option<u8>,
@@ -73,7 +77,10 @@ pub struct PublicState {
     pub fen: String,
     pub moves: Vec<String>,
     pub player: String,
+    pub player_name: String,
     pub mode: String,
+    pub log_id: String,
+    pub started_at: u64,
     pub level: u8,
     pub model: String,
     pub white_level: u8,
@@ -93,9 +100,44 @@ pub struct PublicState {
     pub turn: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GameLog {
+    pub id: String,
+    pub started_at: u64,
+    pub player_name: String,
+    pub mode: String,
+    pub level: u8,
+    pub model: String,
+    pub white_level: u8,
+    pub black_level: u8,
+    pub white_model: String,
+    pub black_model: String,
+    pub initial_fen: String,
+    pub moves: Vec<String>,
+    pub result: Option<String>,
+    pub result_reason: Option<String>,
+    pub review: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LogSummary {
+    pub id: String,
+    pub started_at: u64,
+    pub player_name: String,
+    pub mode: String,
+    pub level: u8,
+    pub result: Option<String>,
+    pub result_reason: Option<String>,
+    pub move_count: usize,
+    pub reviewed: bool,
+}
+
 #[derive(Clone, Debug)]
 struct GameState {
     game_id: u64,
+    log_id: String,
+    started_at: u64,
+    player_name: String,
     initial_fen: String,
     board: Board,
     hashes: Vec<u64>,
@@ -150,14 +192,35 @@ impl GameState {
         let white_model = request.white_model.unwrap_or_else(|| request.model.clone());
         let black_model = request.black_model.unwrap_or_else(|| request.model.clone());
         let watch_delay_ms = request.watch_delay_ms.unwrap_or(350).min(5_000);
+        let started_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        let player_name = request
+            .player_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(if player.is_none() {
+                "AI vs AI"
+            } else {
+                "Player"
+            })
+            .chars()
+            .take(40)
+            .collect::<String>();
+        let log_id = format!("{started_at}-{game_id}");
         let board = Board::from_str(START_FEN).map_err(|error| error.to_string())?;
         let message = if player.is_none() {
-            "HI против HI. Начинаем.".to_string()
+            "HI vs HI. Game on.".to_string()
         } else {
             line(Moment::GameStart, game_id as usize).to_string()
         };
         Ok(Self {
             game_id,
+            log_id,
+            started_at,
+            player_name,
             initial_fen: START_FEN.to_string(),
             board,
             hashes: vec![board.get_hash()],
@@ -212,11 +275,14 @@ impl GameState {
         } else {
             "1-0".to_string()
         });
-        self.result_reason = Some("time out".to_string());
+        self.result_reason = Some("timeout".to_string());
         self.thinking = false;
         self.last_tick = None;
         self.message = line(Moment::Defeat, self.moves.len()).to_string();
         self.avatar_moment = "defeat".to_string();
+        if let Err(error) = self.persist_log(None) {
+            self.message = format!("{} Log error: {error}", self.message);
+        }
     }
 
     fn apply_move(&mut self, chess_move: ChessMove) -> Result<(), String> {
@@ -288,6 +354,9 @@ impl GameState {
                 _ => "good",
             }
             .to_string();
+            if let Err(error) = self.persist_log(None) {
+                self.message = format!("{} Log error: {error}", self.message);
+            }
         }
     }
 
@@ -303,11 +372,14 @@ impl GameState {
                 .map(|chess_move| chess_move.to_string())
                 .collect(),
             player: self.player.map(color_name).unwrap_or("watch").to_string(),
+            player_name: self.player_name.clone(),
             mode: if self.player.is_some() {
                 "human".to_string()
             } else {
                 "watch".to_string()
             },
+            log_id: self.log_id.clone(),
+            started_at: self.started_at,
             level: self.level,
             model: self.model.clone(),
             white_level: self.white_level,
@@ -326,6 +398,38 @@ impl GameState {
             avatar_moment: self.avatar_moment.clone(),
             turn: color_name(self.board.side_to_move()).to_string(),
         }
+    }
+
+    fn as_log(&self, review: Option<serde_json::Value>) -> GameLog {
+        GameLog {
+            id: self.log_id.clone(),
+            started_at: self.started_at,
+            player_name: self.player_name.clone(),
+            mode: if self.player.is_some() {
+                "human".to_string()
+            } else {
+                "watch".to_string()
+            },
+            level: self.level,
+            model: self.model.clone(),
+            white_level: self.white_level,
+            black_level: self.black_level,
+            white_model: self.white_model.clone(),
+            black_model: self.black_model.clone(),
+            initial_fen: self.initial_fen.clone(),
+            moves: self
+                .moves
+                .iter()
+                .map(|chess_move| chess_move.to_string())
+                .collect(),
+            result: self.result.clone(),
+            result_reason: self.result_reason.clone(),
+            review,
+        }
+    }
+
+    fn persist_log(&self, review: Option<serde_json::Value>) -> Result<(), String> {
+        write_log(&self.as_log(review))
     }
 }
 
@@ -362,11 +466,13 @@ pub struct AppStore {
 
 impl AppStore {
     fn new() -> Result<Self, String> {
+        std::fs::create_dir_all(LOGS_DIR).map_err(|error| error.to_string())?;
         let state = GameState::new(
             NewGameRequest {
                 level: 3,
                 model: DEFAULT_MODEL.to_string(),
                 player: "white".to_string(),
+                player_name: None,
                 base_ms: 300_000,
                 increment_ms: 50,
                 white_level: None,
@@ -400,6 +506,8 @@ pub async fn run(port: u16, open_browser: bool) -> Result<(), String> {
         .route("/api/pause", post(pause))
         .route("/api/step", post(step))
         .route("/api/speed", post(speed))
+        .route("/api/logs", get(logs))
+        .route("/api/logs/{id}", get(log_detail))
         .route("/api/review", post(review))
         .route("/api/say", get(say))
         .with_state(store);
@@ -456,6 +564,64 @@ async fn state(State(store): State<AppStore>) -> Json<PublicState> {
     Json(state.public())
 }
 
+async fn logs() -> Result<Json<Vec<LogSummary>>, (StatusCode, String)> {
+    let entries = std::fs::read_dir(LOGS_DIR)
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let mut summaries = Vec::new();
+    for entry in entries {
+        let entry =
+            entry.map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        if !entry
+            .file_type()
+            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+            .is_file()
+        {
+            continue;
+        }
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+            continue;
+        }
+        let contents = std::fs::read_to_string(&path)
+            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        let log: GameLog = serde_json::from_str(&contents).map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{}: {error}", path.display()),
+            )
+        })?;
+        summaries.push(LogSummary {
+            id: log.id,
+            started_at: log.started_at,
+            player_name: log.player_name,
+            mode: log.mode,
+            level: log.level,
+            result: log.result,
+            result_reason: log.result_reason,
+            move_count: log.moves.len(),
+            reviewed: log.review.is_some(),
+        });
+    }
+    summaries.sort_by_key(|summary| std::cmp::Reverse(summary.started_at));
+    Ok(Json(summaries))
+}
+
+async fn log_detail(Path(id): Path<String>) -> Result<Json<GameLog>, (StatusCode, String)> {
+    if id.is_empty()
+        || !id.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '-' || character == '_'
+        })
+    {
+        return Err((StatusCode::BAD_REQUEST, "invalid log id".to_string()));
+    }
+    let path = PathBuf::from(LOGS_DIR).join(format!("{id}.json"));
+    let contents = std::fs::read_to_string(&path)
+        .map_err(|error| (StatusCode::NOT_FOUND, format!("log not found: {error}")))?;
+    let log = serde_json::from_str(&contents)
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok(Json(log))
+}
+
 async fn new_game(
     State(store): State<AppStore>,
     Json(request): Json<NewGameRequest>,
@@ -503,6 +669,9 @@ async fn new_game(
     let game =
         GameState::new(request, game_id).map_err(|error| (StatusCode::BAD_REQUEST, error))?;
     *state = game;
+    if let Err(error) = state.persist_log(None) {
+        state.message = format!("{} Log error: {error}", state.message);
+    }
     let should_start = state
         .player
         .is_none_or(|player| state.board.side_to_move() != player);
@@ -541,14 +710,18 @@ async fn make_move(
             .apply_move(chess_move)
             .map_err(|error| (StatusCode::BAD_REQUEST, error))?;
         state.avatar_moment = "good".to_string();
-        if state.result.is_none() {
+        let should_start = if state.result.is_none() {
             state.thinking = true;
             state.message = line(Moment::Thinking, state.moves.len() / 2).to_string();
             state.avatar_moment = "thinking".to_string();
             true
         } else {
             false
+        };
+        if let Err(error) = state.persist_log(None) {
+            state.message = format!("{} Log error: {error}", state.message);
         }
+        should_start
     };
     let snapshot = {
         let mut state = lock_state(&store);
@@ -564,6 +737,9 @@ async fn takeback(
     State(store): State<AppStore>,
 ) -> Result<Json<PublicState>, (StatusCode, String)> {
     let mut state = lock_state(&store);
+    if state.result.is_some() {
+        return Err((StatusCode::CONFLICT, "game is over".to_string()));
+    }
     if state.thinking {
         return Err((StatusCode::CONFLICT, "wait for HI to move".to_string()));
     }
@@ -602,8 +778,11 @@ async fn takeback(
     state.watch_scheduled = false;
     state.watch_token = state.watch_token.wrapping_add(1);
     state.last_tick = Some(Instant::now());
-    state.message = "Ход отменён. Продолжаем.".to_string();
+    state.message = "Move taken back. Continue.".to_string();
     state.avatar_moment = "good".to_string();
+    if let Err(error) = state.persist_log(None) {
+        state.message = format!("{} Log error: {error}", state.message);
+    }
     let should_start = state.player.is_none() && !state.paused && state.result.is_none();
     let snapshot = state.public();
     drop(state);
@@ -634,6 +813,9 @@ async fn resign(State(store): State<AppStore>) -> Result<Json<PublicState>, (Sta
     state.last_tick = None;
     state.message = line(Moment::Defeat, state.moves.len() / 2).to_string();
     state.avatar_moment = "defeat".to_string();
+    if let Err(error) = state.persist_log(None) {
+        state.message = format!("{} Log error: {error}", state.message);
+    }
     Ok(Json(state.public()))
 }
 
@@ -649,9 +831,9 @@ async fn pause(State(store): State<AppStore>) -> Result<Json<PublicState>, (Stat
     state.watch_scheduled = false;
     state.watch_token = state.watch_token.wrapping_add(1);
     state.message = if state.paused {
-        "Пауза. Можно разобрать позицию.".to_string()
+        "Paused. Take a closer look.".to_string()
     } else {
-        "Продолжаем.".to_string()
+        "Continuing.".to_string()
     };
     let game_id = state.game_id;
     let token = state.watch_token;
@@ -710,19 +892,12 @@ async fn review(
     State(store): State<AppStore>,
     Json(request): Json<ReviewRequest>,
 ) -> Result<Json<GameReview>, (StatusCode, String)> {
-    let (initial_fen, moves, player) = {
+    let (mut log, player) = {
         let state = lock_state(&store);
-        (
-            state.initial_fen.clone(),
-            state
-                .moves
-                .iter()
-                .map(|chess_move| chess_move.to_string())
-                .collect::<Vec<_>>()
-                .join(" "),
-            state.player.unwrap_or(Color::White),
-        )
+        (state.as_log(None), state.player.unwrap_or(Color::White))
     };
+    let initial_fen = log.initial_fen.clone();
+    let moves = log.moves.join(" ");
     if moves.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "no moves to review".to_string()));
     }
@@ -738,6 +913,11 @@ async fn review(
     .await
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    log.review = Some(
+        serde_json::to_value(&result)
+            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
+    );
+    write_log(&log).map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(result))
 }
 
@@ -835,7 +1015,7 @@ fn start_engine_move(store: AppStore) {
                 black_ms,
                 increment_ms,
                 increment_ms,
-                Duration::from_secs(30),
+                ENGINE_MOVE_TIMEOUT,
             )
         })
         .await;
@@ -864,6 +1044,9 @@ fn start_engine_move(store: AppStore) {
                         if state.result.is_none() {
                             state.message = line(Moment::Good, state.moves.len() / 2).to_string();
                             state.avatar_moment = "good".to_string();
+                            if let Err(error) = state.persist_log(None) {
+                                state.message = format!("{} Log error: {error}", state.message);
+                            }
                             if state.player.is_none() && !state.paused && !state.watch_scheduled {
                                 state.watch_scheduled = true;
                                 state.watch_token = state.watch_token.wrapping_add(1);
@@ -877,14 +1060,14 @@ fn start_engine_move(store: AppStore) {
                     }
                 } else {
                     state.thinking = false;
-                    state.message = "HI не смог сделать ход. Начни новую партию.".to_string();
+                    state.message = "HI could not move. Start a new game.".to_string();
                     state.avatar_moment = "defeat".to_string();
                     None
                 }
             }
             Ok(Ok(None)) => {
                 state.thinking = false;
-                state.message = "HI не нашёл ход.".to_string();
+                state.message = "HI found no move.".to_string();
                 None
             }
             Ok(Err(error)) => {
@@ -929,6 +1112,15 @@ fn lock_state(store: &AppStore) -> std::sync::MutexGuard<'_, GameState> {
         .state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn write_log(log: &GameLog) -> Result<(), String> {
+    std::fs::create_dir_all(LOGS_DIR).map_err(|error| error.to_string())?;
+    let path = PathBuf::from(LOGS_DIR).join(format!("{}.json", log.id));
+    let temporary = path.with_extension("json.tmp");
+    let contents = serde_json::to_vec_pretty(log).map_err(|error| error.to_string())?;
+    std::fs::write(&temporary, contents).map_err(|error| error.to_string())?;
+    std::fs::rename(&temporary, &path).map_err(|error| error.to_string())
 }
 
 fn list_models() -> Result<Vec<ModelInfo>, String> {
@@ -991,6 +1183,7 @@ mod tests {
             level: 3,
             model: "models/hi-v3-mixed.bpk".to_string(),
             player: player.to_string(),
+            player_name: None,
             base_ms: 300_000,
             increment_ms: 50,
             white_level: None,
@@ -1010,6 +1203,8 @@ mod tests {
         assert_eq!(game.result.as_deref(), Some("0-1"));
         assert_eq!(game.result_reason.as_deref(), Some("checkmate"));
         assert!(game.last_tick.is_none());
+        let path = std::path::PathBuf::from(super::LOGS_DIR).join(format!("{}.json", game.log_id));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -1032,6 +1227,26 @@ mod tests {
         game.tick();
         assert_eq!(game.white_ms, white_ms);
         assert_eq!(game.black_ms, black_ms);
+    }
+
+    #[test]
+    fn finished_game_writes_a_local_log() {
+        let mut request = request("white");
+        request.player_name = Some("School Tester".to_string());
+        let mut game = GameState::new(request, u64::MAX).unwrap();
+        for uci in ["f2f3", "e7e5", "g2g4", "d8h4"] {
+            game.apply_move(uci.parse().unwrap()).unwrap();
+        }
+        let path = std::path::PathBuf::from(super::LOGS_DIR).join(format!("{}.json", game.log_id));
+        let contents = std::fs::read_to_string(&path).unwrap();
+        let log: super::GameLog = serde_json::from_str(&contents).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(log.player_name, "School Tester");
+        assert_eq!(log.level, 3);
+        assert_eq!(log.model, "models/hi-v3-mixed.bpk");
+        assert_eq!(log.result.as_deref(), Some("0-1"));
+        assert_eq!(log.moves.len(), 4);
+        assert!(log.review.is_none());
     }
 
     #[test]

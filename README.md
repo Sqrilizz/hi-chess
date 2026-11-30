@@ -48,7 +48,15 @@ cargo build --release
 
 The executable is written to `target/release/hi`.
 
-A stripped Linux x86-64 binary and the `hi-v3-mixed.bpk` model are also available in the [HI 0.12.0 release](https://github.com/Sqrilizz/hi-chess/releases/tag/v0.12.0). Extract the model into `models/hi-v3-mixed.bpk` next to the executable before running the app or neural UCI levels.
+A stripped Linux x86-64 binary, all three supported models and a portable CachyOS/Arch school package are available in the [HI 0.12.0 release](https://github.com/Sqrilizz/hi-chess/releases/tag/v0.12.0). For the school laptop, download `hi-0.12.0-school-cachyos-x86_64.tar.gz`, unpack the whole folder and run `./start-hi.sh`. The package uses glibc and is intended for CachyOS/Arch x86_64 with Vulkan/Mesa drivers; it is not an Alpine/musl build.
+
+To rebuild the portable package on a compatible system:
+
+```bash
+./scripts/package_cachyos.sh
+```
+
+The archive is written to `dist/` and includes the executable, models, launcher, checksums, launch instructions and the school-test worksheet.
 
 ## Local app
 
@@ -56,11 +64,17 @@ A stripped Linux x86-64 binary and the `hi-v3-mixed.bpk` model are also availabl
 ./target/release/hi app
 ```
 
-The app opens at `http://127.0.0.1:4173`. It provides a Lichess-inspired local board, five levels, model selection, clocks, takeback, board flipping, move review, an evaluation graph, the HI avatar and original bot reactions. AI vs AI mode supports separate levels and models for White and Black, automatic play, pause, single-step and speed controls. No account or cloud service is used.
+The app opens at `http://127.0.0.1:4173`. It provides a simple dark, English-only Lichess-inspired board, five levels, model selection, player names, clocks, takeback, board flipping, move review, an evaluation graph, the HI avatar and original bot reactions. AI vs AI mode supports separate levels and models for White and Black, automatic play, pause, single-step and speed controls. No account or cloud service is used.
 
 ![HI local app](assets/app-preview.png)
 
 Use `--port <port>` to change the local port and `--no-open` to disable automatic browser opening. Keep the `models/` directory next to the executable.
+
+### Local game logs
+
+Every game is written to `logs/` in the folder where HI was started. Logs are created at game start and updated after moves, takebacks, results and reviews. Each JSON file contains the player name, mode, level, models, UCI moves, result, reason and full review when available. **History** lists the saved games, opens their details and downloads individual JSON files. Nothing is uploaded.
+
+For five school testers across all five levels, follow [docs/school-test.md](docs/school-test.md). The same worksheet is included in the portable package as `SCHOOL-TEST.md`.
 
 The frontend source is in `app/`. To rebuild the embedded interface:
 
@@ -309,9 +323,17 @@ The first 100-game calibration report is available in [benchmarks/calibration.md
 ## Verification
 
 ```bash
+npm --prefix app run build
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
+cargo build --release
+```
+
+With the app server running, repeat the browser smoke test with:
+
+```bash
+npm --prefix app run test:ui
 ```
 
 ## Project structure
@@ -340,7 +362,10 @@ cargo fmt --all -- --check
 - `src/uci_client.rs` — UCI process client;
 - `src/main.rs` — CLI and UCI entry point;
 - `scripts/calibrate.sh` — five-level Stockfish calibration;
-- `scripts/summarize_calibration.py` — Markdown report generator.
+- `scripts/summarize_calibration.py` — Markdown report generator;
+- `scripts/package_cachyos.sh` — portable glibc school package;
+- `packaging/` — launcher and packaged launch instructions;
+- `docs/school-test.md` — five-tester, five-level worksheet.
 
 Move generation uses the MIT-licensed [`chess`](https://github.com/jordanbray/chess) crate. Search, evaluation, UCI, data preparation and the neural network are implemented in this project. Because the project uses `pgn-reader`, HI is distributed under GPL-3.0-or-later.
 

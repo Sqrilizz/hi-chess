@@ -1,4 +1,4 @@
-import type { GameReview, ModelInfo, PublicState } from './types';
+import type { GameLog, GameReview, LogSummary, ModelInfo, PublicState } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
@@ -19,10 +19,15 @@ export const getModels = () => request<ModelInfo[]>('/api/models');
 
 export const getState = () => request<PublicState>('/api/state');
 
+export const getLogs = () => request<LogSummary[]>('/api/logs');
+
+export const getLog = (id: string) => request<GameLog>(`/api/logs/${encodeURIComponent(id)}`);
+
 export const newGame = (options: {
   level: number;
   model: string;
   player: string;
+  player_name?: string;
   base_ms: number;
   increment_ms: number;
   white_level?: number;

@@ -14,7 +14,10 @@ export interface PublicState {
   fen: string;
   moves: string[];
   player: Color | 'watch';
+  player_name: string;
   mode: 'human' | 'watch';
+  log_id: string;
+  started_at: number;
   level: number;
   model: string;
   white_level: number;
@@ -81,4 +84,27 @@ export interface GameReview {
   };
   result: string | null;
   closing_line: string | null;
+}
+
+export interface LogSummary {
+  id: string;
+  started_at: number;
+  player_name: string;
+  mode: 'human' | 'watch';
+  level: number;
+  result: string | null;
+  result_reason: string | null;
+  move_count: number;
+  reviewed: boolean;
+}
+
+export interface GameLog extends LogSummary {
+  model: string;
+  white_level: number;
+  black_level: number;
+  white_model: string;
+  black_model: string;
+  initial_fen: string;
+  moves: string[];
+  review: GameReview | null;
 }

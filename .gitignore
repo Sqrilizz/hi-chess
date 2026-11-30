@@ -1,8 +1,10 @@
 /target
+/dist
 /data/*.bin
 /data/*.zst
 /models/
 /matches/
+/logs/
 /benchmarks/*.log
 /engines/
 /skills/

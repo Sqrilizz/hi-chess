@@ -7,7 +7,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Cpu,
+  Download,
   Flag,
+  History,
   LoaderCircle,
   MessageCircle,
   Moon,
@@ -21,6 +23,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getLog,
+  getLogs,
   getModels,
   getState,
   newGame,
@@ -35,7 +39,9 @@ import {
 } from './api';
 import type {
   Color,
+  GameLog,
   GameReview,
+  LogSummary,
   ModelInfo,
   MoveLabel,
   PublicState,
@@ -45,28 +51,28 @@ import type {
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 
 const levels = [
-  { value: 1, name: 'Новичок', note: 'Топ-3 хода, безопасный поиск' },
-  { value: 2, name: 'Ученик', note: 'Топ-6, аккуратная игра' },
-  { value: 3, name: 'Клубный', note: 'Поиск + человеческая policy' },
-  { value: 4, name: 'Сильный', note: 'Глубже поиск, меньше ошибок' },
-  { value: 5, name: 'HI', note: 'Полный поиск, 64 кандидата' },
+  { value: 1, name: 'Beginner', note: 'Top-3 policy, safety search' },
+  { value: 2, name: 'Learner', note: 'Top-6 policy, careful play' },
+  { value: 3, name: 'Club', note: 'Search + human policy' },
+  { value: 4, name: 'Strong', note: 'Deeper search, fewer mistakes' },
+  { value: 5, name: 'HI', note: 'Full search, 64 candidates' },
 ];
 
 const timeControls = [
   { label: '3 + 2', base: 180_000, increment: 2_000 },
   { label: '5 + 3', base: 300_000, increment: 3_000 },
   { label: '10 + 0', base: 600_000, increment: 0 },
-  { label: 'Без часов', base: 3_600_000, increment: 0 },
+  { label: '60 minutes', base: 3_600_000, increment: 0 },
 ];
 
 const labelNames: Record<MoveLabel, string> = {
-  brilliant: 'Блестяще',
-  great: 'Отлично',
-  best: 'Лучший',
-  good: 'Хорошо',
-  inaccuracy: 'Неточность',
-  mistake: 'Ошибка',
-  blunder: 'Зевок',
+  brilliant: 'Brilliant',
+  great: 'Great',
+  best: 'Best',
+  good: 'Good',
+  inaccuracy: 'Inaccuracy',
+  mistake: 'Mistake',
+  blunder: 'Blunder',
 };
 
 function buildGame(initialFen: string, moves: string[]) {
@@ -105,6 +111,7 @@ export default function App() {
   const [state, setState] = useState<PublicState | null>(null);
   const [level, setLevel] = useState(3);
   const [model, setModel] = useState('models/hi-v3-mixed.bpk');
+  const [playerName, setPlayerName] = useState('Player');
   const [player, setPlayer] = useState<'white' | 'black' | 'random' | 'watch'>('white');
   const [whiteLevel, setWhiteLevel] = useState(3);
   const [blackLevel, setBlackLevel] = useState(5);
@@ -115,17 +122,22 @@ export default function App() {
   const [orientation, setOrientation] = useState<Color>('white');
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>(() =>
-    localStorage.getItem('hi-theme') === 'dark' ? 'dark' : 'light',
+    localStorage.getItem('hi-theme') === 'light' ? 'light' : 'dark',
   );
   const [sound, setSound] = useState(true);
   const [loading, setLoading] = useState(true);
   const [setupOpen, setSetupOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [logs, setLogs] = useState<LogSummary[]>([]);
+  const [selectedLog, setSelectedLog] = useState<GameLog | null>(null);
+  const [logsLoading, setLogsLoading] = useState(false);
   const [error, setError] = useState('');
   const [review, setReview] = useState<GameReview | null>(null);
   const [reviewDepth, setReviewDepth] = useState(6);
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewIndex, setReviewIndex] = useState(0);
   const previousMoveCount = useRef(0);
+  const autoReviewedGame = useRef<number | null>(null);
   const audioContext = useRef<AudioContext | null>(null);
 
   const game = useMemo(
@@ -158,6 +170,7 @@ export default function App() {
           level: 3,
           model: selected?.path ?? 'models/hi-v3-mixed.bpk',
           player: 'white',
+          player_name: playerName,
           base_ms: 300_000,
           increment_ms: 3_000,
         });
@@ -204,6 +217,13 @@ export default function App() {
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [review]);
 
+  useEffect(() => {
+    if (!state || state.mode !== 'human' || !state.result || state.moves.length === 0) return;
+    if (autoReviewedGame.current === state.game_id) return;
+    autoReviewedGame.current = state.game_id;
+    void openReview();
+  }, [state?.game_id, state?.result, state?.mode]);
+
   function playTone() {
     try {
       audioContext.current ??= new AudioContext();
@@ -234,6 +254,7 @@ export default function App() {
         level,
         model,
         player,
+        player_name: player === 'watch' ? 'AI vs AI' : playerName,
         base_ms: selectedTime.base,
         increment_ms: selectedTime.increment,
         white_level: whiteLevel,
@@ -292,6 +313,32 @@ export default function App() {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setReviewLoading(false);
+    }
+  }
+
+  async function openHistory() {
+    setHistoryOpen(true);
+    setSelectedLog(null);
+    setLogsLoading(true);
+    setError('');
+    try {
+      setLogs(await getLogs());
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setLogsLoading(false);
+    }
+  }
+
+  async function viewLog(id: string) {
+    setLogsLoading(true);
+    setError('');
+    try {
+      setSelectedLog(await getLog(id));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setLogsLoading(false);
     }
   }
 
@@ -360,30 +407,31 @@ export default function App() {
     const human = state.mode === 'human' && state.player === color;
     const level = color === 'white' ? state.white_level : state.black_level;
     return {
-      name: human ? 'Ты' : `HI · ${level}`,
-      subtitle: human ? 'Игрок' : `Уровень ${level}`,
+      name: human ? state.player_name : `HI · ${level}`,
+      subtitle: human ? 'Player' : `Level ${level}`,
       clock: color === 'white' ? state.white_ms : state.black_ms,
       avatar: !human,
     };
   }
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-game-id={state?.game_id ?? 0}>
       <header className="topbar">
-        <button className="brand" onClick={() => setSetupOpen(true)} aria-label="HI Chess — новая игра">
+        <button className="brand" onClick={() => setSetupOpen(true)} aria-label="HI Chess — new game">
           <img src="/hi-avatar.jpg" alt="HI" />
           <strong>HI</strong>
         </button>
-        <nav className="main-nav" aria-label="Основная навигация">
-          <button className="active" onClick={() => setSetupOpen(true)}>Играть</button>
-          <button onClick={openReview} disabled={!state?.moves.length || reviewLoading}>Разбор</button>
+        <nav className="main-nav" aria-label="Main navigation">
+          <button className="active" onClick={() => setSetupOpen(true)}>Play</button>
+          <button onClick={openReview} disabled={!state?.moves.length || reviewLoading}>Review</button>
+          <button onClick={openHistory}>History</button>
         </nav>
         <div className="topbar-actions">
-          <span className="local-label">Локально</span>
-          <button className="icon-button" onClick={() => setSound(!sound)} aria-label={sound ? 'Выключить звук' : 'Включить звук'}>
+          <span className="local-label">Local</span>
+          <button className="icon-button" onClick={() => setSound(!sound)} aria-label={sound ? 'Mute sound' : 'Enable sound'}>
             {sound ? <Volume2 size={18} /> : <VolumeX size={18} />}
           </button>
-          <button className="icon-button" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label="Сменить тему">
+          <button className="icon-button" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label="Change theme">
             {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
           </button>
         </div>
@@ -391,7 +439,7 @@ export default function App() {
 
       <main className="workspace">
 
-        <section className="board-column" aria-label="Шахматная доска">
+        <section className="board-column" aria-label="Chess board">
           {state && (
             <>
               <PlayerBar
@@ -399,7 +447,7 @@ export default function App() {
                 active={state.turn === topColor && !state.result && !(state.mode === 'watch' && state.paused)}
               />
               <div className="board-wrap" data-selected={selectedSquare ?? ''} data-legal={legalTargets.length}>
-                <div className="eval-bar" aria-label="Оценка материала">
+                <div className="eval-bar" aria-label="Material evaluation">
                   <div className="eval-white" style={{ height: `${50 + whiteAdvantage * 6}%` }} />
                   <span>{balance === 0 ? '0.0' : formatScore(balance * 100)}</span>
                 </div>
@@ -432,28 +480,28 @@ export default function App() {
           <div className="board-status" aria-live="polite">
             <span className={`status-dot ${state?.thinking ? 'thinking' : ''}`} />
             {state?.result
-              ? `Партия завершена: ${state.result} · ${state.result_reason}`
+              ? `Game over: ${state.result} · ${state.result_reason}`
               : state?.mode === 'watch'
                 ? state.paused
-                  ? 'Пауза'
+                  ? 'Paused'
                   : state.thinking
-                    ? 'HI vs HI · ход считает движок'
-                    : `HI vs HI · ход ${state.turn === 'white' ? 'белых' : 'чёрных'}`
+                    ? 'HI vs HI · thinking'
+                    : `HI vs HI · ${state.turn === 'white' ? 'White' : 'Black'} to move`
                 : state?.thinking
-                  ? 'HI думает…'
-                  : 'Твой ход'}
+                  ? 'HI is thinking…'
+                  : 'Your move'}
           </div>
           <div className="board-actions">
-            <button onClick={() => setOrientation(orientation === 'white' ? 'black' : 'white')}><ArrowLeftRight size={17} /> Перевернуть</button>
+            <button onClick={() => setOrientation(orientation === 'white' ? 'black' : 'white')}><ArrowLeftRight size={17} /> Flip</button>
             {state?.mode === 'watch' ? (
               <>
-                <button onClick={() => runAction(pause)} disabled={!!state.result}>{state.paused ? <Play size={17} /> : <Pause size={17} />} {state.paused ? 'Продолжить' : 'Пауза'}</button>
-                <button onClick={() => runAction(step)} disabled={state.thinking || !!state.result}><SkipForward size={17} /> Ход</button>
+                <button onClick={() => runAction(pause)} disabled={!!state.result}>{state.paused ? <Play size={17} /> : <Pause size={17} />} {state.paused ? 'Resume' : 'Pause'}</button>
+                <button onClick={() => runAction(step)} disabled={state.thinking || !!state.result}><SkipForward size={17} /> Step</button>
               </>
             ) : (
               <>
-                <button onClick={() => runAction(takeback)} disabled={!state?.moves.length || state.thinking}><RotateCcw size={17} /> Отменить</button>
-                <button onClick={() => runAction(resign)} disabled={!state || !!state.result}><Flag size={17} /> Сдаться</button>
+                <button onClick={() => runAction(takeback)} disabled={!state?.moves.length || state.thinking || !!state.result}><RotateCcw size={17} /> Takeback</button>
+                <button onClick={() => runAction(resign)} disabled={!state || !!state.result}><Flag size={17} /> Resign</button>
               </>
             )}
           </div>
@@ -461,63 +509,69 @@ export default function App() {
 
         <aside className="game-panel">
           <section className="moves-panel">
-            <div className="panel-title"><h2>Ходы</h2><span>{state?.moves.length ?? 0}</span></div>
+            <div className="panel-title"><h2>Moves</h2><span>{state?.moves.length ?? 0}</span></div>
             <div className="move-table">
-              {history.length === 0 && <div className="empty-state">{state?.mode === 'watch' ? <>Движки готовы.<br />Партия начнётся автоматически.</> : <>Сделай первый ход.<br />HI уже готов.</>}</div>}
+              {history.length === 0 && <div className="empty-state">{state?.mode === 'watch' ? <>Engines ready.<br />The game starts automatically.</> : <>Make your first move.<br />HI is ready.</>}</div>}
               {Array.from({ length: Math.ceil(history.length / 2) }, (_, row) => (
                 <div className="move-row" key={row}>
                   <span className="move-number">{row + 1}.</span>
-                  {[history[row * 2], history[row * 2 + 1]].map((move, index) => (
-                    <span className="move-san" key={index}>{move?.san ?? ''}</span>
-                  ))}
+                  {[history[row * 2], history[row * 2 + 1]].map((move, index) => {
+                    const reviewed = review?.moves[row * 2 + index];
+                    return (
+                      <span className="move-san" key={index}>
+                        {move?.san ?? ''}
+                        {reviewed && <small className={`move-label label-${reviewed.label}`}>{labelNames[reviewed.label]}</small>}
+                      </span>
+                    );
+                  })}
                 </div>
               ))}
             </div>
           </section>
 
           <div className="side-actions">
-            <button className="secondary-button" onClick={() => setSetupOpen(true)}><Play size={17} /> Новая игра</button>
+            <button className="secondary-button" onClick={() => setSetupOpen(true)}><Play size={17} /> New game</button>
             <button className="primary-button" onClick={openReview} disabled={!state?.moves.length || reviewLoading}>
-              {reviewLoading ? <LoaderCircle className="spin" size={17} /> : <BarChart3 size={17} />} Разбор
+              {reviewLoading ? <LoaderCircle className="spin" size={17} /> : <BarChart3 size={17} />} Review
             </button>
           </div>
 
           {state?.mode === 'watch' && (
             <div className="watch-controls">
               <label>
-                <span>Скорость</span>
+                <span>Speed</span>
                 <select value={state.watch_delay_ms} onChange={(event) => runAction(() => speed(Number(event.target.value)))}>
-                  <option value={0}>Максимум</option>
-                  <option value={200}>Быстро</option>
-                  <option value={350}>Обычно</option>
-                  <option value={750}>Медленно</option>
-                  <option value={1500}>Очень медленно</option>
+                  <option value={0}>Maximum</option>
+                  <option value={200}>Fast</option>
+                  <option value={350}>Normal</option>
+                  <option value={750}>Slow</option>
+                  <option value={1500}>Very slow</option>
                 </select>
               </label>
-              <span>Белые: L{state.white_level} · Чёрные: L{state.black_level}</span>
+              <span>White: L{state.white_level} · Black: L{state.black_level}</span>
             </div>
           )}
 
           <section className="coach-card">
             <div className={`avatar avatar-${state?.avatar_moment ?? 'game-start'}`}>
-              <img src="/hi-avatar.jpg" alt="Аватар HI" />
+              <img src="/hi-avatar.jpg" alt="HI avatar" />
               <span className="avatar-status" />
             </div>
             <div className="coach-copy">
-              <div className="coach-title"><span>HI</span><button onClick={refreshLine} aria-label="Другая реплика"><MessageCircle size={16} /></button></div>
-              <p>{state?.message ?? 'Загружаю модель…'}</p>
+              <div className="coach-title"><span>HI</span><button onClick={refreshLine} aria-label="Another line"><MessageCircle size={16} /></button></div>
+              <p>{state?.message ?? 'Loading the model…'}</p>
             </div>
           </section>
 
           <div className="model-status">
             <Cpu size={15} />
             <span>{state?.mode === 'watch' ? `HI L${state.white_level} vs HI L${state.black_level}` : models.find((item) => item.path === state?.model)?.name ?? 'HI v3'}</span>
-            <span className="model-local">локально</span>
+            <span className="model-local">local</span>
           </div>
         </aside>
       </main>
 
-      {error && <div className="toast" role="alert"><span>{error}</span><button onClick={() => setError('')} aria-label="Закрыть"><X size={16} /></button></div>}
+      {error && <div className="toast" role="alert"><span>{error}</span><button onClick={() => setError('')} aria-label="Close"><X size={16} /></button></div>}
 
       {setupOpen && (
         <SetupModal
@@ -527,6 +581,8 @@ export default function App() {
           setModel={setModel}
           player={player}
           setPlayer={setPlayer}
+          playerName={playerName}
+          setPlayerName={setPlayerName}
           whiteLevel={whiteLevel}
           setWhiteLevel={setWhiteLevel}
           blackLevel={blackLevel}
@@ -546,6 +602,17 @@ export default function App() {
         />
       )}
 
+      {historyOpen && (
+        <HistoryModal
+          logs={logs}
+          selected={selectedLog}
+          loading={logsLoading}
+          onClose={() => { setHistoryOpen(false); setSelectedLog(null); }}
+          onSelect={viewLog}
+          onBack={() => setSelectedLog(null)}
+        />
+      )}
+
       {review && (
         <ReviewModal
           review={review}
@@ -562,6 +629,100 @@ export default function App() {
   );
 }
 
+function HistoryModal({
+  logs,
+  selected,
+  loading,
+  onClose,
+  onSelect,
+  onBack,
+}: {
+  logs: LogSummary[];
+  selected: GameLog | null;
+  loading: boolean;
+  onClose: () => void;
+  onSelect: (id: string) => void;
+  onBack: () => void;
+}) {
+  function download(log: GameLog) {
+    const blob = new Blob([JSON.stringify(log, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `hi-${log.id}.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <section className="history-modal" role="dialog" aria-modal="true" aria-labelledby="history-title">
+        <header className="modal-header">
+          <div>
+            <span className="eyebrow">Local session</span>
+            <h2 id="history-title">{selected ? 'Game log' : 'History'}</h2>
+          </div>
+          <div className="review-tools">
+            {selected && <button onClick={onBack}>Back</button>}
+            {selected && <button onClick={() => download(selected)}><Download size={17} /> Download</button>}
+            <button className="icon-button" onClick={onClose} aria-label="Close history"><X size={20} /></button>
+          </div>
+        </header>
+
+        {loading ? (
+          <div className="history-empty"><LoaderCircle className="spin" size={22} /> Loading…</div>
+        ) : selected ? (
+          <div className="log-detail">
+            <div className="log-summary">
+              <div><span>Player</span><strong>{selected.player_name}</strong></div>
+              <div><span>Mode</span><strong>{selected.mode === 'watch' ? `AI vs AI · L${selected.white_level}/L${selected.black_level}` : `Level ${selected.level}`}</strong></div>
+              <div><span>Model</span><strong>{selected.model.split('/').pop()}</strong></div>
+              <div><span>Result</span><strong>{selected.result ?? 'In progress'} {selected.result_reason ? `· ${selected.result_reason}` : ''}</strong></div>
+              <div><span>Moves</span><strong>{selected.move_count}</strong></div>
+            </div>
+            {selected.review && (
+              <div className="log-review">
+                <div><span>White accuracy</span><strong>{selected.review.accuracy.white.toFixed(1)}</strong></div>
+                <div><span>Black accuracy</span><strong>{selected.review.accuracy.black.toFixed(1)}</strong></div>
+                <div><span>Blunders</span><strong>{selected.review.moves.filter((move) => move.label === 'blunder').length}</strong></div>
+                <div><span>Brilliant</span><strong>{selected.review.moves.filter((move) => move.label === 'brilliant').length}</strong></div>
+              </div>
+            )}
+            <div className="log-path">logs/{selected.id}.json</div>
+            <div className="log-moves">
+              {Array.from({ length: Math.ceil(selected.moves.length / 2) }, (_, row) => (
+                <div key={row}>
+                  <span>{row + 1}.</span>
+                  <strong>{selected.moves[row * 2] ?? ''}</strong>
+                  <strong>{selected.moves[row * 2 + 1] ?? ''}</strong>
+                  {selected.review?.moves[row * 2] && <small className={`label-chip label-${selected.review.moves[row * 2].label}`}>{labelNames[selected.review.moves[row * 2].label]}</small>}
+                  {selected.review?.moves[row * 2 + 1] && <small className={`label-chip label-${selected.review.moves[row * 2 + 1].label}`}>{labelNames[selected.review.moves[row * 2 + 1].label]}</small>}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : logs.length === 0 ? (
+          <div className="history-empty">No games yet. Start a game and it will appear here.</div>
+        ) : (
+          <div className="history-list">
+            <div className="history-row history-head"><span>Player</span><span>Mode</span><span>Result</span><span>Moves</span><span>Review</span></div>
+            {logs.map((log) => (
+              <button className="history-row" key={log.id} onClick={() => onSelect(log.id)}>
+                <span>{log.player_name}<small>{new Date(log.started_at * 1000).toLocaleString('en-GB')}</small></span>
+                <span>{log.mode === 'watch' ? 'AI vs AI' : `L${log.level}`}</span>
+                <span>{log.result ?? 'In progress'}<small>{log.result_reason ?? ''}</small></span>
+                <span>{log.move_count}</span>
+                <span>{log.reviewed ? 'Done' : '—'}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        <p className="history-location">JSON files are saved in logs/ in the folder where HI was started.</p>
+      </section>
+    </div>
+  );
+}
+
 function SetupModal({
   level,
   setLevel,
@@ -569,6 +730,8 @@ function SetupModal({
   setModel,
   player,
   setPlayer,
+  playerName,
+  setPlayerName,
   whiteLevel,
   setWhiteLevel,
   blackLevel,
@@ -592,6 +755,8 @@ function SetupModal({
   setModel: (model: string) => void;
   player: 'white' | 'black' | 'random' | 'watch';
   setPlayer: (player: 'white' | 'black' | 'random' | 'watch') => void;
+  playerName: string;
+  setPlayerName: (name: string) => void;
   whiteLevel: number;
   setWhiteLevel: (level: number) => void;
   blackLevel: number;
@@ -613,13 +778,17 @@ function SetupModal({
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <form className="setup-modal" role="dialog" aria-modal="true" aria-labelledby="setup-title" onSubmit={(event) => { event.preventDefault(); onStart(); }}>
         <header className="setup-header">
-          <div><span className="eyebrow">Играть с HI</span><h2 id="setup-title">Новая игра</h2></div>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Закрыть настройки"><X size={20} /></button>
+          <div><span className="eyebrow">Play HI</span><h2 id="setup-title">New game</h2></div>
+          <button type="button" className="icon-button" onClick={onClose} aria-label="Close settings"><X size={20} /></button>
         </header>
         {player !== 'watch' && (
           <>
             <label className="field">
-              <span>Уровень</span>
+              <span>Your name</span>
+              <input value={playerName} maxLength={40} onChange={(event) => setPlayerName(event.target.value)} placeholder="Player" />
+            </label>
+            <label className="field">
+              <span>Level</span>
               <select value={level} onChange={(event) => setLevel(Number(event.target.value))}>
                 {levels.map((item) => (
                   <option key={item.value} value={item.value}>{item.value}. {item.name} — {item.note}</option>
@@ -627,7 +796,7 @@ function SetupModal({
               </select>
             </label>
             <label className="field">
-              <span>Модель</span>
+              <span>Model</span>
               <select value={model} onChange={(event) => setModel(event.target.value)}>
                 {models.map((item) => (
                   <option key={item.id} value={item.path}>{item.name}</option>
@@ -637,11 +806,11 @@ function SetupModal({
           </>
         )}
         <div className="field">
-          <span>Твой цвет</span>
+          <span>{player === 'watch' ? 'Game mode' : 'Your color'}</span>
           <div className="segmented">
             {(['white', 'random', 'black', 'watch'] as const).map((value) => (
               <button type="button" key={value} className={player === value ? 'active' : ''} onClick={() => setPlayer(value)}>
-                {value === 'white' ? 'Белые' : value === 'black' ? 'Чёрные' : value === 'watch' ? 'AI vs AI' : 'Случайно'}
+                {value === 'white' ? 'White' : value === 'black' ? 'Black' : value === 'watch' ? 'AI vs AI' : 'Random'}
               </button>
             ))}
           </div>
@@ -649,37 +818,37 @@ function SetupModal({
         {player === 'watch' && (
           <div className="duel-settings">
             <div className="duel-row">
-              <strong>Белые</strong>
-              <select value={whiteLevel} onChange={(event) => setWhiteLevel(Number(event.target.value))} aria-label="Уровень белых">
+              <strong>White</strong>
+              <select value={whiteLevel} onChange={(event) => setWhiteLevel(Number(event.target.value))} aria-label="White level">
                 {levels.map((item) => <option key={item.value} value={item.value}>L{item.value} · {item.name}</option>)}
               </select>
-              <select value={whiteModel} onChange={(event) => setWhiteModel(event.target.value)} aria-label="Модель белых">
+              <select value={whiteModel} onChange={(event) => setWhiteModel(event.target.value)} aria-label="White model">
                 {models.map((item) => <option key={item.id} value={item.path}>{item.name}</option>)}
               </select>
             </div>
             <div className="duel-row">
-              <strong>Чёрные</strong>
-              <select value={blackLevel} onChange={(event) => setBlackLevel(Number(event.target.value))} aria-label="Уровень чёрных">
+              <strong>Black</strong>
+              <select value={blackLevel} onChange={(event) => setBlackLevel(Number(event.target.value))} aria-label="Black level">
                 {levels.map((item) => <option key={item.value} value={item.value}>L{item.value} · {item.name}</option>)}
               </select>
-              <select value={blackModel} onChange={(event) => setBlackModel(event.target.value)} aria-label="Модель чёрных">
+              <select value={blackModel} onChange={(event) => setBlackModel(event.target.value)} aria-label="Black model">
                 {models.map((item) => <option key={item.id} value={item.path}>{item.name}</option>)}
               </select>
             </div>
             <label className="field">
-              <span>Скорость между ходами</span>
+              <span>Delay between moves</span>
               <select value={watchDelay} onChange={(event) => setWatchDelay(Number(event.target.value))}>
-                <option value={0}>Максимум</option>
-                <option value={200}>Быстро</option>
-                <option value={350}>Обычно</option>
-                <option value={750}>Медленно</option>
-                <option value={1500}>Очень медленно</option>
+                <option value={0}>Maximum</option>
+                <option value={200}>Fast</option>
+                <option value={350}>Normal</option>
+                <option value={750}>Slow</option>
+                <option value={1500}>Very slow</option>
               </select>
             </label>
           </div>
         )}
         <label className="field">
-          <span>Время</span>
+          <span>Time control</span>
           <select value={timeControl} onChange={(event) => setTimeControl(Number(event.target.value))}>
             {timeControls.map((item, index) => (
               <option key={item.label} value={index}>{item.label}</option>
@@ -687,9 +856,9 @@ function SetupModal({
           </select>
         </label>
         <button className="primary-button setup-play" disabled={loading}>
-          {loading ? <LoaderCircle className="spin" size={18} /> : <Play size={18} />} Играть
+          {loading ? <LoaderCircle className="spin" size={18} /> : <Play size={18} />} Play
         </button>
-        <p className="privacy-note">Локальная партия. Без регистрации и облака.</p>
+        <p className="privacy-note">Local game. No account or cloud.</p>
       </form>
     </div>
   );
@@ -699,7 +868,7 @@ function PlayerBar({ name, subtitle, clock, active, avatar }: { name: string; su
   return (
     <div className={`player-bar ${active ? 'active' : ''}`}>
       <div className="player-identity">
-        {avatar ? <img src="/hi-avatar.jpg" alt="" /> : <div className="human-avatar">Ты</div>}
+        {avatar ? <img src="/hi-avatar.jpg" alt="" /> : <div className="human-avatar">{name.slice(0, 2).toUpperCase()}</div>}
         <div><strong>{name}</strong><span>{subtitle}</span></div>
       </div>
       <div className={`clock ${active ? 'running' : ''}`}>{formatClock(clock)}</div>
@@ -739,23 +908,23 @@ function ReviewModal({
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <section className="review-modal" role="dialog" aria-modal="true" aria-labelledby="review-title">
         <header className="modal-header">
-          <div><span className="eyebrow">Game review</span><h2 id="review-title">Разбор партии</h2></div>
+          <div><span className="eyebrow">Game review</span><h2 id="review-title">Game review</h2></div>
           <div className="review-tools">
-            <select value={depth} onChange={(event) => setDepth(Number(event.target.value))} aria-label="Глубина разбора">
-              <option value={4}>Быстро · 4</option>
-              <option value={6}>Обычно · 6</option>
-              <option value={8}>Глубже · 8</option>
-              <option value={10}>Максимум · 10</option>
+            <select value={depth} onChange={(event) => setDepth(Number(event.target.value))} aria-label="Review depth">
+              <option value={4}>Quick · 4</option>
+              <option value={6}>Normal · 6</option>
+              <option value={8}>Deep · 8</option>
+              <option value={10}>Maximum · 10</option>
             </select>
-            <button onClick={onReload} disabled={loading}>{loading ? <LoaderCircle className="spin" size={17} /> : <RotateCcw size={17} />} Обновить</button>
-            <button className="icon-button" onClick={onClose} aria-label="Закрыть разбор"><X size={20} /></button>
+            <button onClick={onReload} disabled={loading}>{loading ? <LoaderCircle className="spin" size={17} /> : <RotateCcw size={17} />} Refresh</button>
+            <button className="icon-button" onClick={onClose} aria-label="Close review"><X size={20} /></button>
           </div>
         </header>
 
         <div className="accuracy-row">
-          <div><span>Белые</span><strong>{hasWhiteMoves ? review.accuracy.white.toFixed(1) : '—'}</strong></div>
-          <div className="review-result">{review.result ?? 'Партия идёт'}<small>{review.closing_line}</small></div>
-          <div><span>Чёрные</span><strong>{hasBlackMoves ? review.accuracy.black.toFixed(1) : '—'}</strong></div>
+          <div><span>White</span><strong>{hasWhiteMoves ? review.accuracy.white.toFixed(1) : '—'}</strong></div>
+          <div className="review-result">{review.result ?? 'Game in progress'}<small>{review.closing_line}</small></div>
+          <div><span>Black</span><strong>{hasBlackMoves ? review.accuracy.black.toFixed(1) : '—'}</strong></div>
         </div>
 
         <div className="review-content">
@@ -777,17 +946,17 @@ function ReviewModal({
               }}
             />
             <div className="review-navigation">
-              <button onClick={() => setIndex(Math.max(0, index - 1))} disabled={index === 0}><ChevronLeft size={18} /> Назад</button>
+              <button onClick={() => setIndex(Math.max(0, index - 1))} disabled={index === 0}><ChevronLeft size={18} /> Previous</button>
               <span>{index + 1} / {review.moves.length}</span>
-              <button onClick={() => setIndex(Math.min(review.moves.length - 1, index + 1))} disabled={index === review.moves.length - 1}>Далее <ChevronRight size={18} /></button>
+              <button onClick={() => setIndex(Math.min(review.moves.length - 1, index + 1))} disabled={index === review.moves.length - 1}>Next <ChevronRight size={18} /></button>
             </div>
             {selected && (
               <div className={`move-verdict verdict-${selected.label}`}>
                 <span className="verdict-label">{labelNames[selected.label]}</span>
                 <strong>{selected.uci}</strong>
-                <span>Лучше: {selected.best_move}</span>
-                <span>Потеря: {selected.centipawn_loss} cp</span>
-                {selected.missed_win && <span className="missed-win">Был пропущен выигрыш</span>}
+                <span>Better: {selected.best_move}</span>
+                <span>Loss: {selected.centipawn_loss} cp</span>
+                {selected.missed_win && <span className="missed-win">A win was missed</span>}
               </div>
             )}
           </div>
@@ -805,7 +974,7 @@ function ReviewModal({
               ))}
             </div>
             {selected?.comment && <div className="review-comment"><MessageCircle size={17} /><p>{selected.comment}</p></div>}
-            {previous && <div className="review-footnote">Оценка белых: {formatScore(previous.evaluation_after)} · глубина {selected.search_depth}</div>}
+            {previous && <div className="review-footnote">White evaluation: {formatScore(previous.evaluation_after)} · depth {selected.search_depth}</div>}
           </div>
         </div>
       </section>
@@ -826,8 +995,8 @@ function EvalGraph({ moves, selectedIndex, onSelect }: { moves: ReviewMove[]; se
 
   return (
     <div className="eval-graph">
-      <div className="panel-title"><h3>Оценка</h3><span>белые</span></div>
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="График оценки партии">
+      <div className="panel-title"><h3>Evaluation</h3><span>White</span></div>
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Game evaluation graph">
         <rect x="0" y="0" width={width} height={height / 2} fill="var(--graph-white)" />
         <rect x="0" y={height / 2} width={width} height={height / 2} fill="var(--graph-black)" />
         <line x1="0" y1={height / 2} x2={width} y2={height / 2} stroke="var(--border)" />

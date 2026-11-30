@@ -1,0 +1,38 @@
+HI CHESS - CACHYOS SCHOOL PACKAGE
+
+Requirements
+- CachyOS or Arch Linux x86_64 with glibc
+- Vulkan-capable GPU and Mesa drivers
+- No internet connection, account or cloud service is needed
+
+Start
+1. Unpack the whole hi-school folder.
+2. Keep hi, models/ and start-hi.sh together.
+3. Run ./start-hi.sh in a terminal.
+4. The browser opens at http://127.0.0.1:4173.
+
+If the browser does not open, enter that address manually.
+To use another port: HI_PORT=4174 ./start-hi.sh
+To disable automatic browser opening: ./start-hi.sh --no-open
+Stop the server with Ctrl+C in its terminal.
+
+Play
+- Enter your name, choose Level 1-5 and press Play.
+- Dots show legal moves. Rings show legal captures.
+- Review opens automatically after a finished game with moves.
+- History shows every saved game and allows JSON download.
+- AI vs AI has separate White and Black levels and models.
+
+Logs
+Every game is saved locally from the moment it starts.
+Files are written to logs/ inside this folder and updated after moves,
+takebacks, results and reviews. Nothing is uploaded.
+Copy the logs/ folder to a USB drive after testing if needed.
+
+School test
+Open SCHOOL-TEST.md for the five-tester, five-level worksheet.
+Use the same mixed model for all 25 games unless a comparison is planned.
+
+Checksums
+SHA256SUMS contains the executable and model checksums.
+Verify them in this folder with: sha256sum -c SHA256SUMS
